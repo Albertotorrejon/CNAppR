@@ -90,6 +90,22 @@
 #' reseg_list <- Filter(Negate(is.null), reseg_list)
 #' }
 #'
+#' @examples
+#' demo <- system.file("extdata", "demo_coad_12.txt", package = "CNAppR")
+#' data <- read_cna_file(demo)
+#' id <- unique(data$ID)[1]
+#' reseg <- resegment_sample(data, sample_id = id)
+#' head(reseg[, c("chr", "loc.start", "loc.end", "seg.mean", "classified", "type")])
+#'
+#' # Stricter thresholds: longer minimum segment, higher gain/loss cut-offs
+#' strict <- resegment_sample(data, sample_id = id, min_length = 1e6,
+#'                            low_gain = 0.3, low_loss = -0.3)
+#' c(default = nrow(reseg), strict = nrow(strict))
+#'
+#' # Liquid biopsy with known tumour fraction (thresholds scaled by purity)
+#' lb <- resegment_sample(data, sample_id = id, sample_type = "liquid_biopsy",
+#'                        purity = 0.2)
+#'
 #' @export
 resegment_sample <- function(data,
                              sample_id,

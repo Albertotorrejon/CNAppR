@@ -37,9 +37,11 @@ Counts gains/losses per chromosome across samples and displays as heatmap.
 Can be stratified by clinical group.
 }
 \examples{
-\dontrun{
-  plot <- plot_cn_frequency(filt_list, sample_names = names(filt_list))
-  print(plot)
-}
+demo <- system.file("extdata", "demo_coad_12.txt", package = "CNAppR")
+data <- read_cna_file(demo)
+ids  <- unique(data$ID)[1:3]
+reseg_list <- lapply(ids, function(id) resegment_sample(data, sample_id = id))
+names(reseg_list) <- ids
+plot_cn_frequency(reseg_list, sample_names = names(reseg_list))
 
 }

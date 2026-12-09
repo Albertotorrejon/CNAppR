@@ -35,11 +35,14 @@ converts segment-level annotations into a per-gene rank vector
 suitable for run_gsea().
 }
 \examples{
-\dontrun{
-  reseg     <- resegment_sample(data, sample_id = "sample_01")
-  reseg_ann <- annotate_cna_genes(reseg, genome_build = "hg19")
+demo <- system.file("extdata", "demo_coad_12.txt", package = "CNAppR")
+data <- read_cna_file(demo)
+reseg     <- resegment_sample(data, sample_id = unique(data$ID)[1])
+reseg_ann <- annotate_cna_genes(reseg, genome_build = "hg19")
+head(reseg_ann[!is.na(reseg_ann$genes), c("chr", "loc.start", "type", "genes")])
 
-  # GSEA pipeline
+\dontrun{
+  # GSEA pipeline (needs fgsea and msigdbr)
   ranks    <- build_gene_ranks(reseg_ann)
   gsea_res <- run_gsea(ranks, collections = "H")
 }

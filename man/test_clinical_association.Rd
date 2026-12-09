@@ -27,9 +27,18 @@ tests between CNA scores and clinical variables.
 - **Non-parametric**: Spearman correlation (numeric vs numeric), Kruskal-Wallis (categorical vs numeric)
 }
 \examples{
-\dontrun{
-  clinical_assoc <- test_clinical_association(scores, clinical_data)
-  print(clinical_assoc$pval_parametric)
-}
+demo <- system.file("extdata", "demo_coad_12.txt", package = "CNAppR")
+data <- read_cna_file(demo)
+ids  <- unique(data$ID)
+reseg_list <- lapply(ids, function(id) resegment_sample(data, sample_id = id))
+names(reseg_list) <- ids
+scores <- calculate_cna_scores(reseg_list)
+
+# one row per sample, named by sample ID
+clinical <- unique(data[, c("ID", "gender", "tumorLocation")])
+rownames(clinical) <- clinical$ID
+clinical$ID <- NULL
+res <- test_clinical_association(scores, clinical)
+res$pval_nonparametric
 
 }

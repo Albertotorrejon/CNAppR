@@ -19,8 +19,13 @@
 #' Additional columns (BAF, purity, clinical variables) are preserved.
 #'
 #' @examples
+#' # Demo installed with the package: 12 TCGA-COAD samples
+#' demo <- system.file("extdata", "demo_coad_12.txt", package = "CNAppR")
+#' data <- read_cna_file(demo)
+#' head(data)
+#'
 #' \dontrun{
-#'   data <- read_cna_file("sample_data.tsv", sep = "\t", dec = ".")
+#'   data <- read_cna_file("my_segments.tsv", sep = "\t", dec = ".")
 #' }
 #'
 #' @export
@@ -57,12 +62,15 @@ read_cna_file <- function(filepath, sep = "\t", dec = ".") {
 #' - ID must not have duplicates per row
 #'
 #' @examples
-#' \dontrun{
-#'   validation <- validate_cna_data(my_data)
-#'   if (!validation$valid) {
-#'     message(paste("Validation errors:", paste(validation$errors, collapse = "; ")))
-#'   }
-#' }
+#' demo <- system.file("extdata", "demo_coad_12.txt", package = "CNAppR")
+#' data <- read_cna_file(demo)
+#' validation <- validate_cna_data(data)
+#' validation$valid
+#'
+#' # A table without seg.mean is reported as invalid
+#' bad <- validate_cna_data(data[, c("ID", "chr", "loc.start", "loc.end")])
+#' bad$valid
+#' bad$errors
 #'
 #' @export
 validate_cna_data <- function(data, min_cols = 5, max_var_cols = 26) {

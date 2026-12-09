@@ -16,3 +16,6 @@ inst/models/CNAs_resegmentadas_adenomas.tsv
 inst/models/Bam\ y\ bai/
 *.bam
 *.bai
+/doc
+/Meta
+.RDataTmp

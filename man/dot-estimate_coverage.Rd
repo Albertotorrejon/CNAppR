@@ -4,17 +4,21 @@
 \alias{.estimate_coverage}
 \title{Estimate mean sequencing coverage from read_bam_qc output}
 \usage{
-.estimate_coverage(qc_data, read_length = 150L)
+.estimate_coverage(qc_data, read_length = NULL)
 }
 \arguments{
 \item{qc_data}{Data frame from read_bam_qc().}
 
-\item{read_length}{Integer assumed read length in bp (default 150).}
+\item{read_length}{Integer read length in bp, or NULL (default) to use the
+real read lengths measured in the BAM (falls back to 150 bp).}
 }
 \value{
 Numeric estimated mean coverage (x-fold).
 }
 \description{
-Estimate mean sequencing coverage from read_bam_qc output
+When \code{read_length} is \code{NULL} and \code{qc_data} carries the
+\code{"read_stats"} attribute written by \code{read_bam_qc()}, coverage is
+computed from the real aligned nucleotides (correct for long reads).
+Otherwise it is mean reads per bin x \code{read_length} / bin width.
 }
 \keyword{internal}

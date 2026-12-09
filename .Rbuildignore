@@ -11,3 +11,6 @@
 ^Dockerfile$
 ^\.dockerignore$
 ^docs$
+^Anexo_B_concordancia_LIHC_345muestras\.csv$
+^CNAppR_UserGuide\.docx$
+^\.RDataTmp$

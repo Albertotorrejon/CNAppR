@@ -24,14 +24,15 @@ NULL
 #' - Segments colored by type (original=black, resegmented=green)
 #'
 #' @examples
+#' demo <- system.file("extdata", "demo_coad_12.txt", package = "CNAppR")
+#' data <- read_cna_file(demo)
+#' id    <- unique(data$ID)[1]
+#' reseg <- resegment_sample(data, sample_id = id)
+#' plot_segmentation(data[data$ID == id, ], reseg, sample_id = id)
+#'
 #' \dontrun{
-#'   plot <- plot_segmentation(
-#'     original = orig_list[[1]],
-#'     resegmented = filt_list[[1]],
-#'     sample_id = "sample_001",
-#'     cytobands = l3
-#'   )
-#'   print(plot)
+#'   # After run_bam_pipeline(): segments before vs after re-segmentation
+#'   plot_segmentation(result$raw_segments, result$segments, sample_id = "S01")
 #' }
 #'
 #' @export
@@ -58,9 +59,11 @@ plot_segmentation <- function(original_data,
   adjust_coords <- function(data, ref) {
     if (is.null(data) || nrow(data) == 0) return(data)
     data$adj_start <- rep(NA_real_, nrow(data))
+    chr_num <- suppressWarnings(as.numeric(gsub("^chr", "",
+                                                as.character(data$chr))))
 
     for (i in seq_len(nrow(data))) {
-      chr_code <- as.numeric(data$chr[i])
+      chr_code <- chr_num[i]
       chr_match <- which(ref$chr == chr_code)
 
       if (length(chr_match) > 0) {
@@ -72,6 +75,11 @@ plot_segmentation <- function(original_data,
     return(data)
   }
 
+  # Standardise column names (accepts chrom/start/end/seg.median.logR, ...)
+  original_data    <- .standardize_segments(original_data, "original_data")
+  resegmented_data <- .standardize_segments(resegmented_data,
+                                            "resegmented_data")
+
   # Adjust coordinates
   original_data <- adjust_coords(original_data, l4_sort)
   resegmented_data <- adjust_coords(resegmented_data, l4_sort)
@@ -79,6 +87,9 @@ plot_segmentation <- function(original_data,
   # Remove NA rows (unmapped segments)
   original_data <- original_data[!is.na(original_data$adj_start), ]
   resegmented_data <- resegmented_data[!is.na(resegmented_data$adj_start), ]
+  if (nrow(original_data) == 0L && nrow(resegmented_data) == 0L)
+    stop("No segment could be placed on chromosomes 1-22: check the chr ",
+         "column (expected 1-22 or chr1-chr22).", call. = FALSE)
 
   # Create ggplot
   p <- ggplot2::ggplot() +
@@ -141,10 +152,12 @@ plot_segmentation <- function(original_data,
 #' Can be stratified by clinical group.
 #'
 #' @examples
-#' \dontrun{
-#'   plot <- plot_cn_frequency(filt_list, sample_names = names(filt_list))
-#'   print(plot)
-#' }
+#' demo <- system.file("extdata", "demo_coad_12.txt", package = "CNAppR")
+#' data <- read_cna_file(demo)
+#' ids  <- unique(data$ID)[1:3]
+#' reseg_list <- lapply(ids, function(id) resegment_sample(data, sample_id = id))
+#' names(reseg_list) <- ids
+#' plot_cn_frequency(reseg_list, sample_names = names(reseg_list))
 #'
 #' @export
 plot_cn_frequency <- function(resegmented_list,
@@ -198,7 +211,7 @@ plot_cn_frequency <- function(resegmented_list,
 
   # Create heatmap
   p <- ggplot2::ggplot(freq_df, ggplot2::aes(x = .data$sample, y = .data$chr, fill = .data$frequency)) +
-    ggplot2::geom_tile(color = "white", size = 0.5) +
+    ggplot2::geom_tile(color = "white", linewidth = 0.5) +
     ggplot2::scale_fill_gradient2(
       low = "blue", high = "red", mid = "white", name = "Gain/Loss Freq"
     ) +
@@ -220,12 +233,13 @@ plot_cn_frequency <- function(resegmented_list,
 #' segment mean horizontal lines superimposed. Replicates the style produced
 #' by ASCAT/ichorCNA genomeWide plots.
 #'
-#' @param bins_data Data frame from \code{read_bam_qc()}. Required columns:
-#'   \code{chr}, \code{loc.start}, \code{loc.end}, \code{log2_ratio}.
-#' @param seg_data Data frame of segments. Required columns: \code{chr}
-#'   (integer or character), \code{loc.start}, \code{loc.end}, \code{call}.
-#'   The Y value is taken from \code{seg.mean} if present, otherwise
-#'   \code{seg.median.logR}.
+#' @param bins_data Data frame of per-bin log2 ratios: the \code{qc_data}
+#'   stored in \code{result$metadata$qc_data} by \code{run_bam_pipeline()} or
+#'   \code{read_ichorcna()}, the output of \code{read_bam_qc()}, or any table
+#'   with the columns listed in \emph{Input columns}.
+#' @param seg_data Data frame of segments, e.g. \code{as.data.frame(result)}.
+#'   See \emph{Input columns}. If there is no \code{call} column it is derived
+#'   from the CNAppR \code{type} column (Gain / Loss).
 #' @param sample_id Character sample label shown in the title.
 #' @param tumor_fraction Numeric tumor fraction (optional, shown in subtitle).
 #' @param ploidy Numeric ploidy (optional, shown in subtitle).
@@ -236,17 +250,53 @@ plot_cn_frequency <- function(resegmented_list,
 #'
 #' @return A ggplot2 object.
 #'
+#' @section Input columns:
+#' CNAppR names are used internally. The usual alternative names - including
+#' those written by an \strong{external ichorCNA run} - are renamed
+#' automatically (a message lists what was renamed). If a required column is
+#' still missing, the error lists the columns that were found.
+#' \tabular{lll}{
+#'   \strong{CNAppR column} \tab \strong{Required in} \tab \strong{Also accepted} \cr
+#'   chr \tab bins, segments \tab chrom, chromosome, space, seqnames \cr
+#'   loc.start \tab bins, segments \tab start, startpos \cr
+#'   loc.end \tab bins, segments \tab end, endpos \cr
+#'   log2_ratio \tab bins \tab log2_TNratio_corrected (ichorCNA
+#'     .correctedDepth.txt), <id>.logR (ichorCNA .cna.seg), logR, copy \cr
+#'   seg.mean \tab segments \tab seg.median.logR (ichorCNA .seg.txt), median,
+#'     logR \cr
+#'   call \tab segments (optional) \tab event, Corrected_Call
+#' }
+#' To load a complete external ichorCNA result in one step use
+#' \code{read_ichorcna()}.
+#'
 #' @examples
+#' # Synthetic example: 22 chromosomes, a gain on chr 8 and a loss on chr 17
+#' set.seed(1)
+#' bins <- do.call(rbind, lapply(1:22, function(ch) {
+#'   st <- seq(1, 4e7, by = 1e6)
+#'   data.frame(chr = ch, loc.start = st, loc.end = st + 1e6 - 1)
+#' }))
+#' shift <- ifelse(bins$chr == 8, 0.4, ifelse(bins$chr == 17, -0.4, 0))
+#' bins$log2_ratio <- shift + rnorm(nrow(bins), 0, 0.12)
+#' segs <- data.frame(chr = 1:22, loc.start = 1, loc.end = 4e7,
+#'                    seg.mean = c(rep(0, 7), 0.4, rep(0, 8), -0.4, rep(0, 5)))
+#' segs$call <- ifelse(segs$seg.mean > 0, "GAIN",
+#'                     ifelse(segs$seg.mean < 0, "HETD", "NEUT"))
+#' plot_genome_wide_cna(bins, segs, sample_id = "demo",
+#'                      tumor_fraction = 0.4, ploidy = 2)
+#'
 #' \dontrun{
-#'   bins <- read_bam_qc("sample.bam", bin_size = 1000000,
-#'                        sequencing_type = "nanopore", experiment_type = "wgs")
-#'   segs <- read.table("sample.seg.txt", header = TRUE, sep = "\t")
-#'   # segs must have: chr, loc.start, loc.end, seg.mean (or seg.median.logR), call
-#'   p <- plot_genome_wide_cna(bins, segs, sample_id = "barcode66",
-#'                              tumor_fraction = 0.48, ploidy = 1.96)
-#'   print(p)
+#'   # After run_bam_pipeline() or read_ichorcna():
+#'   plot_genome_wide_cna(
+#'     bins_data      = result$metadata$qc_data,
+#'     seg_data       = as.data.frame(result),
+#'     sample_id      = "S01",
+#'     tumor_fraction = result$tumor_fraction,
+#'     ploidy         = result$ploidy
+#'   )
 #' }
 #'
+#' @seealso \code{\link{read_ichorcna}}, \code{\link{run_bam_pipeline}}
 #' @export
 plot_genome_wide_cna <- function(bins_data,
                                   seg_data,
@@ -282,6 +332,14 @@ plot_genome_wide_cna <- function(bins_data,
   }
 
   norm_chr <- function(x) suppressWarnings(as.integer(gsub("^chr", "", as.character(x))))
+
+  # -- standardise column names (accepts ichorCNA / other tool names) -
+  if (is.null(bins_data))
+    stop("bins_data is NULL. If it comes from read_ichorcna(), supply the ",
+         "ichorCNA .correctedDepth.txt or .cna.seg file (bins_file).",
+         call. = FALSE)
+  bins_data <- .standardize_bins(bins_data, what = "bins_data")
+  seg_data  <- .standardize_segments(seg_data, what = "seg_data")
 
   # -- prepare bins -------------------------------------------------
   bins_data$chr_int <- norm_chr(bins_data$chr)
@@ -428,10 +486,19 @@ plot_genome_wide_cna <- function(bins_data,
 #' (~800 bars), or WES targets (246k tiny bars, rendering as a smooth curve).
 #'
 #' @examples
+#' demo <- system.file("extdata", "demo_coad_12.txt", package = "CNAppR")
+#' data <- read_cna_file(demo)
+#' ids  <- unique(data$ID)[1:3]
+#' reseg_list <- lapply(ids, function(id) resegment_sample(data, sample_id = id))
+#' names(reseg_list) <- ids
+#' arms <- get_cytobands_data("level3")
+#' arms <- arms[arms$chr <= 22, c("chr", "start", "end", "label")]
+#' freq <- compute_region_frequencies(reseg_list, arms)
+#' plot_frequency_profile(freq, title = "Demo TCGA-COAD  |  n = 3")
+#'
 #' \dontrun{
-#'   arm_ref <- "inst/aux_files/segmented_files_hg19/autosomes_hg19_by_arms.txt"
-#'   freq    <- compute_region_frequencies(lihc_list, arm_ref)
-#'   plot_frequency_profile(freq, title = "TCGA-LIHC  |  n = 354")
+#'   # A file that lists only altered segments (e.g. TCGA-LIHC): gaps = "neutral"
+#'   freq <- compute_region_frequencies(lihc_list, arms, gaps = "neutral")
 #' }
 #'
 #' @export

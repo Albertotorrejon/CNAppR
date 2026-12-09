@@ -613,6 +613,107 @@
 
 # --- CNAppR <-> IchorCNA adapter -----------------------------------------------
 
+# Parameters of the ichorCNA model that can be set from run_bam_pipeline()
+# through `ichor_args`. Names and defaults follow runIchorCNA.R so that an
+# existing ichorCNA configuration can be copied as is. The only default that
+# differs is `normal` (runIchorCNA.R uses 0.5; CNAppR tries five starting
+# values, which is more robust on low-pass data).
+.ichor_arg_defaults <- function() {
+  list(
+    normal                = c(0.2, 0.4, 0.5, 0.6, 0.8),
+    ploidy                = 2,
+    maxCN                 = 7,
+    scStates              = NULL,
+    includeHOMD           = FALSE,
+    txnE                  = 0.9999999,
+    txnStrength           = 1e7,
+    chrTrain              = as.character(1:22),
+    mapScoreThres         = 0.9,
+    lambdaScaleHyperParam = 3,
+    estimateNormal        = TRUE,
+    estimatePloidy        = TRUE,
+    estimateScPrevalence  = TRUE,
+    maxFracCNASubclone    = 0.7,
+    maxFracGenomeSubclone = 0.5,
+    maxiter               = 50L,
+    normalPanel           = NULL
+  )
+}
+
+# Merge user ichor_args into the defaults, validating names and values.
+.resolve_ichor_args <- function(ichor_args = list(), base = list()) {
+  def <- .ichor_arg_defaults()
+  if (is.null(ichor_args)) ichor_args <- list()
+  if (!is.list(ichor_args))
+    stop("ichor_args must be a named list, e.g. ",
+         "ichor_args = list(ploidy = c(2, 3), maxCN = 5).", call. = FALSE)
+  if (length(ichor_args) > 0L &&
+      (is.null(names(ichor_args)) || any(!nzchar(names(ichor_args)))))
+    stop("All elements of ichor_args must be named.", call. = FALSE)
+  # accepted alias
+  if ("normal_init" %in% names(ichor_args)) {
+    ichor_args$normal <- ichor_args$normal_init
+    ichor_args$normal_init <- NULL
+  }
+  unknown <- setdiff(names(ichor_args), names(def))
+  if (length(unknown) > 0L)
+    stop("Unknown ichor_args: ", paste(unknown, collapse = ", "), ".\n",
+         "Valid names: ", paste(names(def), collapse = ", "), ".",
+         call. = FALSE)
+  out <- utils::modifyList(def, base)
+  # modifyList drops NULL values; assign one by one so NULL is kept
+  for (nm in names(ichor_args)) out[nm] <- list(ichor_args[[nm]])
+
+  chk_num <- function(x, nm, lo = -Inf, hi = Inf, len1 = TRUE) {
+    if (!is.numeric(x) || length(x) == 0L || any(is.na(x)) ||
+        (len1 && length(x) != 1L) || any(x < lo) || any(x > hi))
+      stop("ichor_args$", nm, " must be ", if (len1) "a number" else
+           "a numeric vector", " in [", lo, ", ", hi, "].", call. = FALSE)
+  }
+  chk_num(out$normal, "normal", 0, 1, len1 = FALSE)
+  chk_num(out$ploidy, "ploidy", 1, 8, len1 = FALSE)
+  chk_num(out$maxCN, "maxCN", 3, 25)
+  if (!is.null(out$scStates)) chk_num(out$scStates, "scStates", 0, out$maxCN,
+                                      len1 = FALSE)
+  chk_num(out$txnE, "txnE", 0, 1)
+  chk_num(out$txnStrength, "txnStrength", 1)
+  chk_num(out$mapScoreThres, "mapScoreThres", 0, 1)
+  chk_num(out$lambdaScaleHyperParam, "lambdaScaleHyperParam", 0)
+  chk_num(out$maxFracCNASubclone, "maxFracCNASubclone", 0, 1)
+  chk_num(out$maxFracGenomeSubclone, "maxFracGenomeSubclone", 0, 1)
+  chk_num(out$maxiter, "maxiter", 1)
+  for (nm in c("includeHOMD", "estimateNormal", "estimatePloidy",
+               "estimateScPrevalence"))
+    if (!is.logical(out[[nm]]) || length(out[[nm]]) != 1L || is.na(out[[nm]]))
+      stop("ichor_args$", nm, " must be TRUE or FALSE.", call. = FALSE)
+  out$chrTrain <- gsub("^chr", "", as.character(out$chrTrain))
+  if (!is.null(out$normalPanel) && !(is.character(out$normalPanel) &&
+                                     length(out$normalPanel) == 1L &&
+                                     file.exists(out$normalPanel)))
+    stop("ichor_args$normalPanel must be the path to an ichorCNA panel of ",
+         "normals (.rds), e.g. HD_ULP_PoN_hg38_1Mb_median_normAutosome_median.rds",
+         call. = FALSE)
+  out$maxiter <- as.integer(out$maxiter)
+  out
+}
+
+# Read an ichorCNA panel of normals (RDS of a GRanges with a 'Median' column,
+# as written by ichorCNA's createPanelOfNormals.R) into a data frame keyed by
+# NCBI chromosome name + bin start.
+.read_ichor_pon <- function(path) {
+  .check_pkg("GenomicRanges")
+  pon <- readRDS(path)
+  df  <- as.data.frame(pon)
+  chr_col <- intersect(c("seqnames", "space", "chr"), colnames(df))[1L]
+  if (is.na(chr_col) || !all(c("start", "Median") %in% colnames(df)))
+    stop("normalPanel '", basename(path), "' is not an ichorCNA panel of ",
+         "normals (expected a GRanges with a 'Median' column).", call. = FALSE)
+  data.frame(chr    = gsub("^chr", "", as.character(df[[chr_col]])),
+             start  = as.integer(df$start),
+             median = as.numeric(df$Median),
+             stringsAsFactors = FALSE)
+}
+
 # Parse a fixedStep WIG file into a data.frame with columns:
 # chr (UCSC, e.g. "chr1"), start (integer), value (numeric).
 .read_wig_fixedStep <- function(path) {
@@ -663,8 +764,10 @@
 # that bin masking (gc=-1, map<0.9) is identical to runIchorCNA.R, then runs
 # IchorCNA's two-step LOESS correction on raw read counts.
 .bam_bins_to_hmm_input <- function(qc_data, sample_id,
-                                    genome_build = "hg38",
-                                    bin_size     = 1000000L) {
+                                    genome_build  = "hg38",
+                                    bin_size      = 1000000L,
+                                    mapScoreThres = 0.9,
+                                    normalPanel   = NULL) {
   # Normalise chr names to NCBI style ("1"..."22","X","Y")
   chr_str <- gsub("^chr", "", as.character(qc_data$chr))
   chr_str[chr_str == "23"] <- "X"
@@ -722,19 +825,39 @@
     df_key  <- paste(ucsc_key,    df$start)
     m       <- match(df_key, wig_key)
     df$map  <- map_wig$value[m]
-    n_lowmap <- sum(!is.na(df$map) & df$map < 0.9)
-    message("    Map: ", n_lowmap, " bins with mappability < 0.9")
+    n_lowmap <- sum(!is.na(df$map) & df$map < mapScoreThres)
+    message("    Map: ", n_lowmap, " bins with mappability < ", mapScoreThres)
   }
 
   # -- Apply IchorCNA's GC + mappability correction ----------------------------
   has_gc <- !is.null(df$gc) && any(!is.na(df$gc) & df$gc > 0)
   if (has_gc) {
-    df <- .ichor_correctReadCounts(df, verbose = FALSE)
+    df <- .ichor_correctReadCounts(df, mappability = mapScoreThres,
+                                   verbose = FALSE)
   } else {
     # No GC: fall back to log2_ratio already computed by read_bam_qc()
     df$copy  <- as.numeric(qc_data$log2_ratio)
     df$valid <- !is.na(df$copy) & !is.na(df$reads) & df$reads > 0
     df$ideal <- df$valid
+  }
+
+  # -- Panel of normals (ichorCNA normalizeByPanelOrMatchedNormal) -----------
+  # The panel median of the corrected log2 depth is subtracted bin by bin.
+  if (!is.null(normalPanel)) {
+    if (!has_gc)
+      stop("normalPanel needs the ichorCNA GC WIG for this bin size ",
+           "(the panel is on ichorCNA's corrected-depth scale).", call. = FALSE)
+    pon <- .read_ichor_pon(normalPanel)
+    m   <- match(paste(as.character(df$space), df$start),
+                 paste(pon$chr, pon$start))
+    n_match <- sum(!is.na(m))
+    if (n_match == 0L)
+      stop("No bin of the sample matches the normalPanel '",
+           basename(normalPanel), "'. Check that genome_build and bin_size ",
+           "are the same as the panel's.", call. = FALSE)
+    df$copy <- df$copy - pon$median[m]
+    message("  Panel of normals (ichorCNA): ", basename(normalPanel), " - ",
+            n_match, "/", nrow(df), " bins normalised.")
   }
 
   # Sort by chromosome then position for consistent RLE in segmentData
@@ -749,11 +872,11 @@
 # --- main IchorCNA runner ----------------------------------------------------
 
 # Internal runner called by run_bam_pipeline().
+# `ichor` is the list returned by .resolve_ichor_args(); `...` goes to
+# resegment_sample() and may override sample_type / purity.
 # Returns a CNAppR_segments object.
 .run_ichorcna <- function(qc_data, sample_id, coverage, genome_build, bin_size,
-                           maxiter = 50L, estimateNormal = TRUE,
-                           estimatePloidy = TRUE,
-                           normal_init = c(0.2, 0.4, 0.5, 0.6, 0.8), ...) {
+                          ichor = .resolve_ichor_args(), ...) {
   .check_pkg("HMMcopy")
   requireNamespace("HMMcopy", quietly = TRUE)
 
@@ -768,19 +891,18 @@
   bin_size <- as.integer(bin_size)
 
   hmm_input <- .bam_bins_to_hmm_input(qc_data, sample_id,
-                                        genome_build = genome_build,
-                                        bin_size     = bin_size)
+                                       genome_build  = genome_build,
+                                       bin_size      = bin_size,
+                                       mapScoreThres = ichor$mapScoreThres,
+                                       normalPanel   = ichor$normalPanel)
 
   # Mirror runIchorCNA.R's valid flag after filterByMappabilityScore:
-  #   valid = reads>0 & gc>=0  (basic), with low-map bins (map<0.9) treated as absent.
-  # IchorCNA physically removes low-map bins before passing to HMMsegment, so
-  # 'valid' in its output already implies map>=0.9. We replicate this by
-  # explicitly requiring map>=0.9 when a map WIG was loaded.
+  # low-map bins (map < mapScoreThres) are removed before HMMsegment.
   df_hmm  <- hmm_input[[1]]
   has_map <- !is.null(df_hmm$map) && any(!is.na(df_hmm$map))
   if (has_map) {
     validInd <- df_hmm$valid &
-                (is.na(df_hmm$map) | df_hmm$map >= 0.9) &
+                (is.na(df_hmm$map) | df_hmm$map >= ichor$mapScoreThres) &
                 !is.na(df_hmm$copy)
   } else {
     validInd <- df_hmm$valid & !is.na(df_hmm$copy)
@@ -788,41 +910,42 @@
 
   n_validInd <- sum(validInd, na.rm = TRUE)
   message("  Valid bins for HMM training: ", n_validInd,
-          " (valid & map>=0.9 & copy not NA)")
+          " (valid & map>=", ichor$mapScoreThres, " & copy not NA)")
   if (n_validInd < 100L)
     stop("Too few valid bins (", n_validInd, ") for IchorCNA after map filter. ",
          "Check that gc_correction = TRUE and the BAM has sufficient coverage.")
 
-  # Mirror runIchorCNA.R exactly:
-  # - getDefaultParameters() receives log2 data (not natural log)
-  # - lambda is recomputed after getDefaultParameters() with IchorCNA's exact formula
-  # - alphaLambda = 3 (lambdaScaleHyperParam default in runIchorCNA.R)
-  # - solution selected by highest loglik, but only among solutions with
-  #   subclonal CNA fraction <= maxFracCNASubclone (0.7) and
-  #   subclonal genome fraction <= maxFracGenomeSubclone (0.5)
-  normal_inits <- normal_init
-  message("  Running HMM-EM with ", length(normal_inits),
-          " initialization(s) n_0=", paste(normal_inits, collapse=","),
-          " (max ", maxiter, " iter each)...")
+  # Restarts over normal x ploidy, exactly as runIchorCNA.R:
+  # - getDefaultParameters() receives log2 data; phi_0 = ploidy, n_0 = normal
+  # - lambda recomputed with IchorCNA's formula; alphaLambda = lambdaScaleHyperParam
+  # - the combination normal = 0.95 with ploidy != 2 is skipped
+  # - solution with the highest loglik among those with subclonal fractions
+  #   <= maxFracCNASubclone / maxFracGenomeSubclone (if estimateScPrevalence)
+  inits <- expand.grid(p = ichor$ploidy, n = ichor$normal)
+  inits <- inits[!(inits$n == 0.95 & inits$p != 2), , drop = FALSE]
+  message("  Running HMM-EM with ", nrow(inits), " initialization(s): normal = ",
+          paste(ichor$normal, collapse = ","), "; ploidy = ",
+          paste(ichor$ploidy, collapse = ","), " (max ", ichor$maxiter,
+          " iter each)...")
 
-  # log2 data for getDefaultParameters (matches runIchorCNA.R line 249-250)
   logR_mat     <- as.matrix(as.data.frame(lapply(hmm_input, "[[", "copy")))
-  chrInd_train <- (hmm_input[[1]]$space %in% as.character(1:22)) & validInd
+  chrInd_train <- (as.character(hmm_input[[1]]$space) %in% ichor$chrTrain) &
+                  validInd
   logR_train   <- logR_mat[chrInd_train, , drop = FALSE]
 
-  all_res  <- list()
-  all_ll   <- numeric(0)
-  all_sc   <- numeric(0)   # fraction of subclonal CNA bins
-  all_gsc  <- numeric(0)   # fraction of subclonal genome bins
+  all_res <- list(); all_ll <- numeric(0)
+  all_sc  <- numeric(0); all_gsc <- numeric(0); all_lab <- character(0)
 
-  for (n0 in normal_inits) {
-    # Build params with log2 training data (runIchorCNA.R line 250-251)
-    param <- .ichor_getDefaultParameters(logR_train, maxCN = 7, n_0 = n0)
+  for (k in seq_len(nrow(inits))) {
+    n0 <- inits$n[k]; p0 <- inits$p[k]
+    param <- .ichor_getDefaultParameters(logR_train, maxCN = ichor$maxCN,
+                                         ct.sc = ichor$scStates,
+                                         ploidy = floor(p0), e = ichor$txnE,
+                                         strength = ichor$txnStrength,
+                                         includeHOMD = ichor$includeHOMD,
+                                         n_0 = n0)
+    param$phi_0 <- p0
 
-    # Recompute lambda exactly as runIchorCNA.R line 260:
-    #   apply(logR, 2, sd) on all bins remaining after map filter (incl. chrX/Y).
-    #   IchorCNA's logR is all post-mapFilter bins; na.rm skips gc=-1 (copy=NA) bins.
-    #   We use validInd (all chrs, not just chrTrain) to match those remaining bins.
     logR_var <- 1 / ((stats::sd(logR_mat[validInd, , drop = FALSE], na.rm = TRUE) /
                         sqrt(length(param$ct))) ^ 2)
     param$lambda <- rep(logR_var, length(param$ct))
@@ -831,51 +954,70 @@
     param$lambda[param$ct == max(param$ct)] <- logR_var / 15
     if (any(param$ct.sc.status))
       param$lambda[param$ct.sc.status] <- logR_var / 10
-    param$alphaLambda <- rep(3, length(param$ct))  # lambdaScaleHyperParam = 3
+    param$alphaLambda <- rep(ichor$lambdaScaleHyperParam, length(param$ct))
 
     res <- tryCatch(
       .ichor_HMMsegment(
         hmm_input,
-        validInd       = validInd,
-        param          = param,
-        maxiter        = as.integer(maxiter),
-        estimateNormal = estimateNormal,
-        estimatePloidy = estimatePloidy,
-        verbose        = FALSE
+        validInd         = validInd,
+        param            = param,
+        chrTrain         = ichor$chrTrain,
+        maxiter          = ichor$maxiter,
+        estimateNormal   = ichor$estimateNormal,
+        estimatePloidy   = ichor$estimatePloidy,
+        estimateSubclone = ichor$estimateScPrevalence,
+        verbose          = FALSE
       ),
-      error = function(e) NULL
+      error = function(e) {
+        message("    n_0 = ", n0, ", ploidy = ", p0, " failed: ",
+                conditionMessage(e))
+        NULL
+      }
     )
     if (!is.null(res)) {
       iter <- res$results$iter
       ll   <- res$results$loglik[iter]
-      # subclonal fractions (runIchorCNA.R lines 330-334)
       cna       <- res$cna[[sample_id]]
       sc_bins   <- sum(cna$subclone.status, na.rm = TRUE)
       tot_bins  <- nrow(cna)
       alt_bins  <- sum(cna$copy.number != 2L, na.rm = TRUE)
       frac_gsc  <- sc_bins / max(tot_bins, 1L)
       frac_csc  <- if (alt_bins > 0) sc_bins / alt_bins else 0
-      message("    n_0 = ", n0,
+      message("    n_0 = ", n0, ", ploidy = ", p0,
               "  TF = ",    round(1 - res$results$n[1, iter], 4),
               "  loglik = ", round(ll, 2),
               "  sc_frac = ", round(frac_csc, 3))
-      all_res  <- c(all_res,  list(res))
-      all_ll   <- c(all_ll,  ll)
-      all_sc   <- c(all_sc,  frac_csc)
-      all_gsc  <- c(all_gsc, frac_gsc)
+      all_res <- c(all_res, list(res)); all_ll <- c(all_ll, ll)
+      all_sc  <- c(all_sc, frac_csc);   all_gsc <- c(all_gsc, frac_gsc)
+      all_lab <- c(all_lab, paste0("n", n0, "-p", p0))
     }
   }
   if (length(all_res) == 0)
     stop("IchorCNA HMM failed for all initializations.")
 
-  # Select solution: prefer those passing subclonal thresholds (runIchorCNA.R 352-362)
-  pass <- which(all_sc <= 0.7 & all_gsc <= 0.5)
+  pass <- if (ichor$estimateScPrevalence)
+    which(all_sc <= ichor$maxFracCNASubclone &
+          all_gsc <= ichor$maxFracGenomeSubclone)
+  else seq_along(all_ll)
   idx  <- if (length(pass) > 0) pass[which.max(all_ll[pass])] else which.max(all_ll)
   hmm_res     <- all_res[[idx]]
   best_loglik <- all_ll[[idx]]
-  message("  Selected: TF = ",
+  message("  Selected: ", all_lab[idx], "  TF = ",
           round(1 - hmm_res$results$n[1, hmm_res$results$iter], 4),
           "  loglik = ", round(best_loglik, 2))
+
+  solutions <- data.frame(
+    init                  = all_lab,
+    loglik                = all_ll,
+    frac_cna_subclonal    = all_sc,
+    frac_genome_subclonal = all_gsc,
+    tumor_fraction = vapply(all_res, function(r)
+      1 - r$results$n[1, r$results$iter], numeric(1)),
+    ploidy = vapply(all_res, function(r)
+      r$results$phi[1, r$results$iter], numeric(1)),
+    selected = seq_along(all_ll) == idx,
+    stringsAsFactors = FALSE
+  )
 
   # Extract converged tumor fraction and ploidy
   iter <- hmm_res$results$iter
@@ -897,25 +1039,29 @@
     loc.start = as.integer(segs_ichor$start),
     loc.end   = as.integer(segs_ichor$end),
     seg.mean  = as.numeric(segs_ichor$median),
+    call      = as.character(segs_ichor$event),
     stringsAsFactors = FALSE
   )
   seg_cnapp <- seg_cnapp[!is.na(seg_cnapp$chr), ]
 
-  message("segment_cna [3/3]: Re-segmentation and classification...")
-  reseg <- resegment_sample(
-    seg_cnapp,
-    sample_id   = sample_id,
-    sample_type = "liquid_biopsy",
-    purity      = tumor_fraction,
-    ...
-  )
+  # Re-segmentation. Defaults for cfDNA: sample_type = "liquid_biopsy" and
+  # purity = ichorCNA tumour fraction; both can be overridden from `...`
+  # (purity = NULL switches off the purity-based thresholds).
+  message("run_bam_pipeline [3/3]: Re-segmentation and classification...")
+  reseg_args <- list(sample_type = "liquid_biopsy", purity = tumor_fraction)
+  dots <- list(...)
+  for (nm in names(dots)) reseg_args[nm] <- list(dots[[nm]])
+  reseg <- do.call(resegment_sample,
+                   c(list(data = seg_cnapp[, c("ID", "chr", "loc.start",
+                                               "loc.end", "seg.mean")],
+                          sample_id = sample_id),
+                     reseg_args))
 
-  # Apply TF/ploidy correction to bin log2 ratios so they align with segment
-  # means in plot_genome_wide_cna() - identical to IchorCNA's display correction:
-  # corrected = raw_log2R - log2(((1-TF)*2 + TF*ploidy) / ploidy)
+  # qc_data is stored as is (no TF/ploidy shift): the segment means are not
+  # shifted either, so bins and segments stay on the same scale in
+  # plot_genome_wide_cna(). (v1.5.0 computed such a shift but then overwrote
+  # it with the raw qc_data; the result is the same.)
   qc_plot <- qc_data
-  correction <- log2(((1 - tumor_fraction) * 2 + tumor_fraction * ploidy) / ploidy)
-  qc_plot$log2_ratio <- qc_data$log2_ratio - correction
 
   new_cnapp_segments(
     segments       = reseg,
@@ -923,9 +1069,12 @@
     coverage       = coverage,
     tumor_fraction = tumor_fraction,
     ploidy         = ploidy,
-    metadata       = list(sample_id    = sample_id,
-                          genome_build = genome_build,
-                          bin_size     = bin_size,
-                          qc_data      = qc_plot)
+    metadata       = list(sample_id       = sample_id,
+                          genome_build    = genome_build,
+                          bin_size        = bin_size,
+                          qc_data         = qc_plot,
+                          ichor_args      = ichor,
+                          ichor_solutions = solutions),
+    raw_segments   = seg_cnapp
   )
 }

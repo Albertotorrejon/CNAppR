@@ -22,7 +22,8 @@ read_bam_qc(
   split_targets = NULL,
   target_bin_size = 1000L,
   gc_loess_span = NULL,
-  pon = NULL
+  pon = NULL,
+  create_index = FALSE
 )
 }
 \arguments{
@@ -112,11 +113,20 @@ ratios after GC correction, removing systematic protocol-specific
 artefacts that are consistent across samples.  Must have been built with
 the same genome_build, experiment_type, targets_bed, and gc_correction
 settings.  Default NULL (no PoN normalization).}
+
+\item{create_index}{Logical. The BAM must be coordinate-sorted and indexed.
+The index may be named \code{sample.bam.bai} (samtools) or
+\code{sample.bai} (Picard / GATK) and must sit next to the BAM. If no
+index is found and \code{create_index = TRUE}, it is created with
+\code{Rsamtools::indexBam()}; with \code{FALSE} (default) the function
+stops and prints the command to create it.}
 }
 \value{
 Data frame with columns: chr, loc.start, loc.end, reads, log2_ratio,
   bin_type.  If gc_correction = TRUE also includes gc.
   If pon is provided, log2_ratio reflects PoN-normalised values.
+  The attribute \code{"read_stats"} stores the number of reads counted, the
+  aligned nucleotides and the mean read length, used to estimate coverage.
 }
 \description{
 Divides the genome into fixed-size bins, counts reads per bin using
