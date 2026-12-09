@@ -28,11 +28,14 @@ Required columns: ID, chr, loc.start, loc.end, seg.mean
 - ID must not have duplicates per row
 }
 \examples{
-\dontrun{
-  validation <- validate_cna_data(my_data)
-  if (!validation$valid) {
-    message(paste("Validation errors:", paste(validation$errors, collapse = "; ")))
-  }
-}
+demo <- system.file("extdata", "demo_coad_12.txt", package = "CNAppR")
+data <- read_cna_file(demo)
+validation <- validate_cna_data(data)
+validation$valid
+
+# A table without seg.mean is reported as invalid
+bad <- validate_cna_data(data[, c("ID", "chr", "loc.start", "loc.end")])
+bad$valid
+bad$errors
 
 }

@@ -41,10 +41,19 @@ Works with any reference granularity: arm-level (44 bars), cytoband
 (~800 bars), or WES targets (246k tiny bars, rendering as a smooth curve).
 }
 \examples{
+demo <- system.file("extdata", "demo_coad_12.txt", package = "CNAppR")
+data <- read_cna_file(demo)
+ids  <- unique(data$ID)[1:3]
+reseg_list <- lapply(ids, function(id) resegment_sample(data, sample_id = id))
+names(reseg_list) <- ids
+arms <- get_cytobands_data("level3")
+arms <- arms[arms$chr <= 22, c("chr", "start", "end", "label")]
+freq <- compute_region_frequencies(reseg_list, arms)
+plot_frequency_profile(freq, title = "Demo TCGA-COAD  |  n = 3")
+
 \dontrun{
-  arm_ref <- "inst/aux_files/segmented_files_hg19/autosomes_hg19_by_arms.txt"
-  freq    <- compute_region_frequencies(lihc_list, arm_ref)
-  plot_frequency_profile(freq, title = "TCGA-LIHC  |  n = 354")
+  # A file that lists only altered segments (e.g. TCGA-LIHC): gaps = "neutral"
+  freq <- compute_region_frequencies(lihc_list, arms, gaps = "neutral")
 }
 
 }

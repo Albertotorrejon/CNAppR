@@ -15,13 +15,14 @@ plot_genome_wide_cna(
 )
 }
 \arguments{
-\item{bins_data}{Data frame from \code{read_bam_qc()}. Required columns:
-\code{chr}, \code{loc.start}, \code{loc.end}, \code{log2_ratio}.}
+\item{bins_data}{Data frame of per-bin log2 ratios: the \code{qc_data}
+stored in \code{result$metadata$qc_data} by \code{run_bam_pipeline()} or
+\code{read_ichorcna()}, the output of \code{read_bam_qc()}, or any table
+with the columns listed in \emph{Input columns}.}
 
-\item{seg_data}{Data frame of segments. Required columns: \code{chr}
-(integer or character), \code{loc.start}, \code{loc.end}, \code{call}.
-The Y value is taken from \code{seg.mean} if present, otherwise
-\code{seg.median.logR}.}
+\item{seg_data}{Data frame of segments, e.g. \code{as.data.frame(result)}.
+See \emph{Input columns}. If there is no \code{call} column it is derived
+from the CNAppR \code{type} column (Gain / Loss).}
 
 \item{sample_id}{Character sample label shown in the title.}
 
@@ -44,15 +45,55 @@ colored by CNA call (NEUT=blue, HETD=green, GAIN/AMP/HLAMP=red) with
 segment mean horizontal lines superimposed. Replicates the style produced
 by ASCAT/ichorCNA genomeWide plots.
 }
-\examples{
-\dontrun{
-  bins <- read_bam_qc("sample.bam", bin_size = 1000000,
-                       sequencing_type = "nanopore", experiment_type = "wgs")
-  segs <- read.table("sample.seg.txt", header = TRUE, sep = "\t")
-  # segs must have: chr, loc.start, loc.end, seg.mean (or seg.median.logR), call
-  p <- plot_genome_wide_cna(bins, segs, sample_id = "barcode66",
-                             tumor_fraction = 0.48, ploidy = 1.96)
-  print(p)
+\section{Input columns}{
+
+CNAppR names are used internally. The usual alternative names - including
+those written by an \strong{external ichorCNA run} - are renamed
+automatically (a message lists what was renamed). If a required column is
+still missing, the error lists the columns that were found.
+\tabular{lll}{
+  \strong{CNAppR column} \tab \strong{Required in} \tab \strong{Also accepted} \cr
+  chr \tab bins, segments \tab chrom, chromosome, space, seqnames \cr
+  loc.start \tab bins, segments \tab start, startpos \cr
+  loc.end \tab bins, segments \tab end, endpos \cr
+  log2_ratio \tab bins \tab log2_TNratio_corrected (ichorCNA
+    .correctedDepth.txt), <id>.logR (ichorCNA .cna.seg), logR, copy \cr
+  seg.mean \tab segments \tab seg.median.logR (ichorCNA .seg.txt), median,
+    logR \cr
+  call \tab segments (optional) \tab event, Corrected_Call
+}
+To load a complete external ichorCNA result in one step use
+\code{read_ichorcna()}.
 }
 
+\examples{
+# Synthetic example: 22 chromosomes, a gain on chr 8 and a loss on chr 17
+set.seed(1)
+bins <- do.call(rbind, lapply(1:22, function(ch) {
+  st <- seq(1, 4e7, by = 1e6)
+  data.frame(chr = ch, loc.start = st, loc.end = st + 1e6 - 1)
+}))
+shift <- ifelse(bins$chr == 8, 0.4, ifelse(bins$chr == 17, -0.4, 0))
+bins$log2_ratio <- shift + rnorm(nrow(bins), 0, 0.12)
+segs <- data.frame(chr = 1:22, loc.start = 1, loc.end = 4e7,
+                   seg.mean = c(rep(0, 7), 0.4, rep(0, 8), -0.4, rep(0, 5)))
+segs$call <- ifelse(segs$seg.mean > 0, "GAIN",
+                    ifelse(segs$seg.mean < 0, "HETD", "NEUT"))
+plot_genome_wide_cna(bins, segs, sample_id = "demo",
+                     tumor_fraction = 0.4, ploidy = 2)
+
+\dontrun{
+  # After run_bam_pipeline() or read_ichorcna():
+  plot_genome_wide_cna(
+    bins_data      = result$metadata$qc_data,
+    seg_data       = as.data.frame(result),
+    sample_id      = "S01",
+    tumor_fraction = result$tumor_fraction,
+    ploidy         = result$ploidy
+  )
+}
+
+}
+\seealso{
+\code{\link{read_ichorcna}}, \code{\link{run_bam_pipeline}}
 }

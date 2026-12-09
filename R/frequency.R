@@ -19,6 +19,14 @@
 #' @param sample_names Character vector of sample identifiers. If \code{NULL}
 #'   (default) the names of \code{resegmented_list} are used; if the list is
 #'   unnamed, samples are labelled \code{"sample_1"}, \code{"sample_2"}, etc.
+#' @param gaps How to treat the parts of a region that no segment covers.
+#'   \code{"ignore"} (default) averages over the covered part only, as the
+#'   CNApp application does; use it for complete segmentations, where gaps are
+#'   stretches without data (centromeres, unmappable or filtered bins).
+#'   \code{"neutral"} counts uncovered stretches as unaltered (log2 ratio 0),
+#'   as in the formula of the CNApp paper; use it when the input lists only
+#'   altered segments, otherwise a short focal event would stand for the whole
+#'   region.
 #'
 #' @return A data frame with the same rows as \code{reference_file} plus two
 #'   additional columns:
@@ -31,17 +39,30 @@
 #'
 #' @details
 #' For each sample x reference region, the function computes a length-weighted
-#' mean copy-number ratio from all overlapping copy-number segments:
-#' \deqn{
-#'   \bar{m} = \frac{\sum_j m_j \cdot w_j}{\sum_j w_j}, \quad
-#'   w_j = \min\!\left(\frac{\ell_j^{\cap}}{L_{\text{region}}},\, 1\right)
-#' }
-#' where \eqn{\ell_j^{\cap}} is the overlap length between segment \eqn{j}
-#' and the reference region and \eqn{L_{\text{region}}} is the region length.
+#' mean copy-number ratio from all overlapping copy-number segments, with
+#' weights \eqn{w_j = \min(\ell_j^{\cap} / L_{\text{region}}, 1)}, where
+#' \eqn{\ell_j^{\cap}} is the overlap length between segment \eqn{j} and the
+#' region and \eqn{L_{\text{region}}} is the region length.
+#'
+#' With \code{gaps = "ignore"} the mean is taken over the covered part of the
+#' region,
+#' \deqn{\bar{m} = \frac{\sum_j m_j \cdot w_j}{\sum_j w_j},}
+#' which is what the CNApp application computes
+#' (\code{compare.locations.extract.means}). With \code{gaps = "neutral"} it is
+#' taken over the whole region,
+#' \deqn{\bar{m} = \sum_j m_j \cdot w_j,}
+#' which is the window mean given in the Methods of Franch-Expósito et al.
+#' (2020). Both are identical when the segments cover the region completely.
 #'
 #' The weighted mean is then classified against \code{gain_thr} and
 #' \code{loss_thr}. A region with no overlapping segments receives a mean of
 #' zero (neutral).
+#'
+#' When \code{gaps = "ignore"} and the segments of a typical sample cover less
+#' than half of the reference regions, a warning suggests
+#' \code{gaps = "neutral"}: such sparse input usually lists only the altered
+#' segments, and averaging over the covered part alone would inflate the
+#' frequencies.
 #'
 #' This replicates the pipeline used in the original CNApp Shiny application
 #' for cohorts with \eqn{\ge 150} samples (functions
@@ -49,22 +70,30 @@
 #' \code{classify.values}).
 #'
 #' @examples
-#' \dontrun{
-#'   # Arm-level frequencies with default thresholds
-#'   arm_ref <- system.file(
-#'     "aux_files/segmented_files_hg19/autosomes_hg19_by_arms.txt",
-#'     package = "CNAppR"
-#'   )
-#'   freq <- compute_region_frequencies(reseg_list, arm_ref)
-#'   head(freq)
-#' }
+#' demo <- system.file("extdata", "demo_coad_12.txt", package = "CNAppR")
+#' data <- read_cna_file(demo)
+#' ids  <- unique(data$ID)[1:3]
+#' reseg_list <- lapply(ids, function(id) resegment_sample(data, sample_id = id))
+#' names(reseg_list) <- ids
+#'
+#' # Arm-level frequencies (hg19 autosomal arms) with default thresholds
+#' arms <- get_cytobands_data("level3")
+#' arms <- arms[arms$chr <= 22, c("chr", "start", "end", "label")]
+#' freq <- compute_region_frequencies(reseg_list, arms)
+#' head(freq)
+#'
+#' # Input that lists only altered segments: count gaps as unaltered
+#' freq_n <- compute_region_frequencies(reseg_list, arms, gaps = "neutral")
 #'
 #' @export
 compute_region_frequencies <- function(resegmented_list,
                                        reference_file,
                                        gain_thr    = 0.2,
                                        loss_thr    = -0.2,
-                                       sample_names = NULL) {
+                                       sample_names = NULL,
+                                       gaps        = c("ignore", "neutral")) {
+
+  gaps <- match.arg(gaps)
 
   # -- validate inputs ----------------------------------------------------------
   if (!is.list(resegmented_list))
@@ -101,6 +130,11 @@ compute_region_frequencies <- function(resegmented_list,
   nr          <- nrow(reference_file)
   gain_counts <- integer(nr)
   loss_counts <- integer(nr)
+
+  # Covered length per sample, to detect input that lists only altered segments
+  ref_len   <- reference_file$end - reference_file$start
+  ref_total <- sum(ref_len[ref_len > 0])
+  coverage  <- numeric(n)
 
   # Pre-group reference regions by chromosome (done once, outside sample loop)
   ref_by_chr <- split(seq_len(nr), reference_file$chr)
@@ -143,21 +177,38 @@ compute_region_frequencies <- function(resegmented_list,
         0
       )
 
+      coverage[si] <- coverage[si] + sum(pmin(rowSums(ov_len), r_len))
+
       # Weight = overlap / region_length (row-wise divide), capped at 1
       wt     <- pmin(sweep(ov_len, 1L, r_len, "/"), 1)
       wt_sum <- rowSums(wt)
 
-      # Weighted mean per region (0 where no overlap)
-      wmean        <- numeric(length(ri_v))
-      has_overlap  <- wt_sum > 0
-      wmean[has_overlap] <- rowSums(wt * s_mean)[has_overlap] /
-                            wt_sum[has_overlap]
+      if (gaps == "neutral") {
+        # Mean over the whole region: uncovered stretches count as 0
+        wmean <- as.numeric(rowSums(wt * s_mean))
+      } else {
+        # Mean over the covered part of the region (0 where no overlap)
+        wmean        <- numeric(length(ri_v))
+        has_overlap  <- wt_sum > 0
+        wmean[has_overlap] <- rowSums(wt * s_mean)[has_overlap] /
+                              wt_sum[has_overlap]
+      }
 
       gain_counts[ri_v] <- gain_counts[ri_v] +
         as.integer(!is.na(wmean) & wmean >= gain_thr)
       loss_counts[ri_v] <- loss_counts[ri_v] +
         as.integer(!is.na(wmean) & wmean <= loss_thr)
     }
+  }
+
+  if (gaps == "ignore" && n > 0L && ref_total > 0) {
+    med_cov <- stats::median(coverage / ref_total)
+    if (is.finite(med_cov) && med_cov < 0.5)
+      warning(sprintf(paste0(
+        "Segments cover a median of %.0f%% of the reference regions. ",
+        "If the input lists only altered segments, use gaps = \"neutral\" ",
+        "so that uncovered stretches count as unaltered."), 100 * med_cov),
+        call. = FALSE)
   }
 
   # -- assemble output ----------------------------------------------------------

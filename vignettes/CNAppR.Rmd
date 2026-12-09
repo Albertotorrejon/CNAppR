@@ -1,0 +1,149 @@
+---
+title: "Getting started with CNAppR"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Getting started with CNAppR}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>", fig.width = 9,
+                      fig.height = 3.2, message = FALSE)
+library(CNAppR)
+```
+
+CNAppR has two entry points:
+
+* **BAM files** -> `run_bam_pipeline()` (one sample) or `run_bam_batch()`
+  (a folder): read counting, segmentation (CBS or ichorCNA, chosen by
+  coverage), re-segmentation, classification and CNA scores.
+* **Segment tables** from any tool (SNP arrays, ASCAT, CNVkit, an external
+  ichorCNA run...) -> `resegment_sample()` and `calculate_cna_scores()`, or
+  `read_ichorcna()` for ichorCNA output.
+
+This vignette runs the second path on the small demo installed with the
+package and shows the BAM calls (not run here: they need a BAM file).
+
+## 1. From a BAM file
+
+Requirements: a coordinate-sorted BAM aligned to hg19 or hg38 **with its index
+next to it** (`sample.bam.bai` or `sample.bai`). Without the index the tool
+stops and prints the `samtools index` command; `create_index = TRUE` creates it.
+
+```{r bam, eval = FALSE}
+# One sample: method and bin size chosen by coverage,
+# sample_id taken from the file name ("S01")
+result <- run_bam_pipeline("S01.bam", genome_build = "hg38",
+                           plot = TRUE, out_dir = "results")
+result
+result$segments        # re-segmented and classified segments
+result$raw_segments    # CBS / ichorCNA segments before re-segmentation
+result$scores          # FCS, BCS, GCS
+result$tumor_fraction  # ichorCNA only
+
+# A folder of BAM files, 4 in parallel
+res <- run_bam_batch("bams/", out_dir = "results",
+                     sequencing_type = "nanopore", workers = 4)
+res$summary
+```
+
+Useful options (all documented in `?run_bam_pipeline`):
+
+| Need | Argument |
+|---|---|
+| Force a method | `method = "CBS"` / `"ichorCNA"` |
+| Fix the resolution | `bin_size = 5e5` (default: 500 kb at >= 10x, 1 Mb below) |
+| ichorCNA settings | `ichor_args = list(ploidy = c(2, 3), maxCN = 5, scStates = c(1, 3))` |
+| Panel of Normals | `pon = build_pon(...)` (CBS) or `ichor_args = list(normalPanel = "PoN.rds")` (ichorCNA) |
+| Re-segmentation | any `resegment_sample()` argument, e.g. `min_length = 5e5, low_gain = 0.15` |
+
+**Panel of Normals.** By default the pipeline runs without one and says so in
+the console: bins are corrected for GC content and mappability only, so
+protocol-specific biases that repeat in the same bins remain as noise. Build a
+PoN when at least 5 normals processed with the same protocol are available.
+
+## 2. Pre-segmented data
+
+```{r demo}
+demo <- system.file("extdata", "demo_coad_12.txt", package = "CNAppR")
+data <- read_cna_file(demo)
+head(data[, 1:5], 3)
+
+sample_ids <- unique(data$ID)
+reseg_list <- lapply(sample_ids, function(id) resegment_sample(data, sample_id = id))
+names(reseg_list) <- sample_ids
+
+scores <- calculate_cna_scores(reseg_list)
+head(scores)
+```
+
+`resegment_sample()` merges noisy fragments, sets near-zero segments to
+neutral and classifies each alteration as focal, arm-level or chromosomal.
+Its thresholds can be changed in the call (see `?resegment_sample`):
+
+```{r reseg-params}
+strict <- resegment_sample(data, sample_id = sample_ids[1],
+                           min_length = 1e6, low_gain = 0.3, low_loss = -0.3)
+c(default = nrow(reseg_list[[1]]), strict = nrow(strict))
+```
+
+```{r seg-plot}
+plot_segmentation(data[data$ID == sample_ids[1], ], reseg_list[[1]],
+                  sample_id = sample_ids[1])
+```
+
+```{r freq-plot}
+arms <- get_cytobands_data("level3")
+arms <- arms[arms$chr <= 22, c("chr", "start", "end", "label")]
+freq <- compute_region_frequencies(reseg_list, arms)
+plot_frequency_profile(freq, title = "Demo TCGA-COAD (n = 12)")
+```
+
+## 3. Results of an external ichorCNA run
+
+`read_ichorcna()` reads the files written by `runIchorCNA.R` and renames their
+columns (`chrom` -> `chr`, `start` -> `loc.start`, `seg.median.logR` ->
+`seg.mean`, `log2_TNratio_corrected` -> `log2_ratio`). Here we write a tiny
+fake ichorCNA output to a temporary folder:
+
+```{r fake-ichor}
+d <- tempfile("ichor"); dir.create(d)
+set.seed(1)
+seg <- data.frame(ID = "S01", chrom = c(1, 8, 17), start = 1,
+                  end = c(2.4e8, 1.4e8, 8e7), num.mark = 100,
+                  seg.median.logR = c(0, 0.4, -0.35),
+                  copy.number = c(2, 3, 1), call = c("NEUT", "GAIN", "HETD"))
+write.table(seg, file.path(d, "S01.seg.txt"), sep = "\t", quote = FALSE,
+            row.names = FALSE)
+bins <- do.call(rbind, lapply(c(1, 8, 17), function(ch) {
+  st <- seq(1, 8e7, by = 1e6)
+  data.frame(chr = ch, start = st, end = st + 1e6 - 1)
+}))
+bins$log2_TNratio_corrected <- ifelse(bins$chr == 8, 0.4,
+                                      ifelse(bins$chr == 17, -0.35, 0)) +
+                               rnorm(nrow(bins), 0, 0.1)
+write.table(bins, file.path(d, "S01.correctedDepth.txt"), sep = "\t",
+            quote = FALSE, row.names = FALSE)
+writeLines(c("S01", "Tumor Fraction:\t0.35", "Ploidy:\t2.05"),
+           file.path(d, "S01.params.txt"))
+```
+
+```{r read-ichor}
+result <- read_ichorcna(file.path(d, "S01.seg.txt"))
+result
+plot_genome_wide_cna(
+  bins_data      = result$metadata$qc_data,
+  seg_data       = as.data.frame(result),
+  sample_id      = "S01",
+  tumor_fraction = result$tumor_fraction,
+  ploidy         = result$ploidy
+)
+```
+
+## Where to go next
+
+* `?run_bam_pipeline`: all parameters, bin size, Panel of Normals, ichorCNA
+  parameters, output files.
+* The user guide (PDF on the package website) has recipes by sample type and
+  a table of common errors.

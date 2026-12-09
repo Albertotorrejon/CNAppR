@@ -395,7 +395,7 @@
 <div class="feature-card p-3 rounded-lg border border-transparent hover:border-primary/30 cursor-pointer flex items-center gap-3 transition-all active" onclick="showFeature('test_clinical_association', 'Clinical testing', 'Correlate CNA scores with clinical variables.', 'clinical_notes', this)">
 <span class="text-label-mono font-label-mono text-primary text-[11px] bg-primary/5 px-2 py-1 rounded">test_clinical_association()</span>
 </div>
-<div class="feature-card p-3 rounded-lg border border-transparent hover:border-primary/30 cursor-pointer flex items-center gap-3 transition-all" onclick="showFeature('compute_region_frequencies', 'Region frequencies', 'Cohort-level gain/loss frequency per cytoband.', 'area_chart', this)">
+<div class="feature-card p-3 rounded-lg border border-transparent hover:border-primary/30 cursor-pointer flex items-center gap-3 transition-all" onclick="showFeature('compute_region_frequencies', 'Region frequencies', 'Cohort-level gain/loss frequency per region: arms, cytobands or WES targets.', 'area_chart', this)">
 <span class="text-label-mono font-label-mono text-primary text-[11px] bg-primary/5 px-2 py-1 rounded">compute_region_frequencies()</span>
 </div>
 <div class="feature-card p-3 rounded-lg border border-transparent hover:border-primary/30 cursor-pointer flex items-center gap-3 transition-all" onclick="showFeature('build_gene_ranks', 'Gene rank vector', 'Convert CNA segments to a ranked gene vector for GSEA.', 'sort', this)">
@@ -437,6 +437,12 @@
 <div class="p-3 space-y-2">
 <div class="feature-card p-3 rounded-lg border border-transparent hover:border-primary/30 cursor-pointer flex items-center gap-3 transition-all" onclick="showFeature('run_bam_pipeline', 'Full BAM pipeline', 'Wrapper: BAM → segments → scores in one call.', 'account_tree', this)">
 <span class="text-label-mono font-label-mono text-primary text-[11px] bg-primary/5 px-2 py-1 rounded">run_bam_pipeline()</span>
+</div>
+<div class="feature-card p-3 rounded-lg border border-transparent hover:border-primary/30 cursor-pointer flex items-center gap-3 transition-all" onclick="showFeature('run_bam_batch', 'Batch of BAM files', 'Run the pipeline on a whole folder, with plots and one table.', 'folder_copy', this)">
+<span class="text-label-mono font-label-mono text-primary text-[11px] bg-primary/5 px-2 py-1 rounded">run_bam_batch()</span>
+</div>
+<div class="feature-card p-3 rounded-lg border border-transparent hover:border-primary/30 cursor-pointer flex items-center gap-3 transition-all" onclick="showFeature('read_ichorcna', 'External ichorCNA results', 'Import a standalone ichorCNA run into CNAppR.', 'input', this)">
+<span class="text-label-mono font-label-mono text-primary text-[11px] bg-primary/5 px-2 py-1 rounded">read_ichorcna()</span>
 </div>
 </div>
 </div>
@@ -600,18 +606,45 @@
 </footer>
 <script>
     const snippets = {
-        'run_bam_pipeline': `<span class="text-outline italic"># Full pipeline: BAM → scores in one call</span>
+        'run_bam_pipeline': `<span class="text-outline italic"># Full pipeline: BAM → segments → scores in one call</span>
+<span class="text-outline italic"># (needs sample.bam.bai or sample.bai next to the BAM)</span>
 <span class="text-clinical-blue font-bold">result</span> &lt;- run_bam_pipeline(
-  bam_path        = <span class="text-secondary font-medium">"tumor.bam"</span>,
-  sequencing_type = <span class="text-secondary font-medium">"illumina"</span>,
-  experiment_type = <span class="text-secondary font-medium">"wes"</span>,
-  targets_bed     = <span class="text-secondary font-medium">"capture_kit.bed"</span>,
-  genome_build    = <span class="text-secondary font-medium">"hg19"</span>,
-  gc_correction   = TRUE
+  bam_path     = <span class="text-secondary font-medium">"S01.bam"</span>,      <span class="text-outline italic"># sample_id = "S01" by default</span>
+  genome_build = <span class="text-secondary font-medium">"hg38"</span>,
+  plot         = TRUE,
+  out_dir      = <span class="text-secondary font-medium">"results"</span>
 )
 
-result$scores    <span class="text-outline italic"># data.frame: FCS, BCS, GCS</span>
-result$segments  <span class="text-outline italic"># segmented copy number profile</span>`,
+result$segments      <span class="text-outline italic"># re-segmented, classified segments</span>
+result$raw_segments  <span class="text-outline italic"># CBS / ichorCNA segments (before)</span>
+result$scores        <span class="text-outline italic"># FCS, BCS, GCS</span>
+
+<span class="text-outline italic"># ichorCNA parameters (runIchorCNA.R names)</span>
+run_bam_pipeline(<span class="text-secondary font-medium">"cfDNA.bam"</span>, method = <span class="text-secondary font-medium">"ichorCNA"</span>,
+  ichor_args = list(ploidy = c(2, 3), maxCN = 5, scStates = c(1, 3)))`,
+
+        'run_bam_batch': `<span class="text-outline italic"># Every BAM of a folder; indexes checked first</span>
+<span class="text-clinical-blue font-bold">res</span> &lt;- run_bam_batch(
+  <span class="text-secondary font-medium">"bams/"</span>,
+  out_dir         = <span class="text-secondary font-medium">"results"</span>,
+  sequencing_type = <span class="text-secondary font-medium">"nanopore"</span>,
+  workers         = 4
+)
+
+res$summary  <span class="text-outline italic"># one row per BAM: status, method, TF, ploidy</span>
+res$scores   <span class="text-outline italic"># FCS, BCS, GCS of the whole batch</span>`,
+
+        'read_ichorcna': `<span class="text-outline italic"># Results of ichorCNA run outside CNAppR</span>
+<span class="text-clinical-blue font-bold">result</span> &lt;- read_ichorcna(<span class="text-secondary font-medium">"ichor_out/S01.seg.txt"</span>)
+<span class="text-outline italic"># also reads S01.correctedDepth.txt and S01.params.txt</span>
+
+plot_genome_wide_cna(
+  bins_data      = result$metadata$qc_data,
+  seg_data       = as.data.frame(result),
+  sample_id      = <span class="text-secondary font-medium">"S01"</span>,
+  tumor_fraction = result$tumor_fraction,
+  ploidy         = result$ploidy
+)`,
 
         'read_bam_qc': `<span class="text-outline italic"># Step 1 — read coverage, GC correction</span>
 <span class="text-clinical-blue font-bold">qc</span> &lt;- read_bam_qc(
@@ -787,28 +820,51 @@ head(res$significant)  <span class="text-outline italic"># significant pathways<
 km$plot    <span class="text-outline italic"># Kaplan-Meier curve</span>
 km$pvalue  <span class="text-outline italic"># log-rank p-value</span>`,
 
-        'compute_region_frequencies': `<span class="text-outline italic"># Compute gain/loss frequency per cytoband across a cohort</span>
+        'compute_region_frequencies': `<span class="text-outline italic"># Gain/loss frequency per chromosome arm across a cohort</span>
+arms &lt;- get_cytobands_data(<span class="text-secondary font-medium">"level3"</span>)
+arms &lt;- arms[arms$chr &lt;= 22, c(<span class="text-secondary font-medium">"chr"</span>, <span class="text-secondary font-medium">"start"</span>, <span class="text-secondary font-medium">"end"</span>, <span class="text-secondary font-medium">"label"</span>)]
 <span class="text-clinical-blue font-bold">freq</span> &lt;- compute_region_frequencies(
-  reseg_list,
+  reseg_list, arms,
   gain_thr = 0.2,
-  loss_thr = -0.2
+  loss_thr = -0.2,
+  gaps     = <span class="text-secondary font-medium">"ignore"</span>   <span class="text-outline italic"># "neutral" if the input lists only altered segments</span>
 )
 
-<span class="text-outline italic"># Returns frequency per cytoband — feeds plot_cn_frequency()</span>`
+<span class="text-outline italic"># One row per region with gain_freq and loss_freq — feeds plot_frequency_profile()</span>`
     };
 
     const details = {
         'run_bam_pipeline': {
-            long: 'End-to-end wrapper that takes a BAM file and returns CNA scores in a single call. Internally chains read_bam_qc() → run_cbs_segmentation() → calculate_cna_scores(). Supports Illumina and Nanopore data in both WES and WGS mode.',
+            long: 'End-to-end wrapper: BAM → read counting → CBS or ichorCNA (chosen by coverage; bin size 500 kb at ≥10x, 1 Mb below) → re-segmentation → CNA scores. Runs without a Panel of Normals by default and says so. Any resegment_sample() argument can be passed in the same call; all ichorCNA parameters via ichor_args.',
             params: [
-                { name: 'bam_path', desc: 'Path to the indexed .bam file (.bai must exist alongside)' },
-                { name: 'sequencing_type', desc: '"illumina" or "nanopore"' },
-                { name: 'experiment_type', desc: '"wes" (exome) or "wgs" (whole genome)' },
-                { name: 'targets_bed', desc: 'Capture kit BED — required for WES' },
-                { name: 'genome_build', desc: '"hg19" or "hg38"' },
-                { name: 'pon', desc: 'Optional Panel of Normals from build_pon()' },
+                { name: 'bam_path', desc: 'Sorted BAM; index sample.bam.bai or sample.bai alongside (or create_index = TRUE)' },
+                { name: 'sample_id', desc: 'Optional; default = file name without .bam' },
+                { name: 'method', desc: '"auto" (by coverage), "CBS" or "ichorCNA"' },
+                { name: 'ichor_args', desc: 'ichorCNA parameters: normal, ploidy, maxCN, scStates, txnE, normalPanel...' },
+                { name: 'pon', desc: 'Panel of Normals from build_pon() (CBS branch)' },
+                { name: 'plot / out_dir', desc: 'Draw segmentation + genome-wide plots / write PNG and tables' },
+                { name: '...', desc: 'Re-segmentation parameters (min_length, low_gain, purity...)' },
             ],
-            returns: 'List with $scores (data.frame: FCS, BCS, GCS) and $segments (data.frame)'
+            returns: 'CNAppR_segments: $segments, $raw_segments, $scores, $tumor_fraction, $ploidy, $plots, $metadata'
+        },
+        'run_bam_batch': {
+            long: 'Runs run_bam_pipeline() on every BAM of a folder. Checks all files and indexes before starting, continues when a sample fails (errors.log), can run samples in parallel and writes one table of segments, scores and summary plus one plot per sample.',
+            params: [
+                { name: 'bam_files', desc: 'Folder or vector of BAM paths' },
+                { name: 'out_dir', desc: 'Output folder (segments.tsv, scores.tsv, summary.tsv, plots/)' },
+                { name: 'workers', desc: 'Samples processed in parallel (default 1)' },
+                { name: '...', desc: 'Any run_bam_pipeline() argument, applied to all samples' },
+            ],
+            returns: 'List: $results, $segments, $raw_segments, $scores, $summary'
+        },
+        'read_ichorcna': {
+            long: 'Imports the files of a standalone ichorCNA run (.seg.txt, .correctedDepth.txt or .cna.seg, .params.txt), renames the columns to CNAppR names (chrom → chr, start → loc.start, seg.median.logR → seg.mean, log2_TNratio_corrected → log2_ratio) and returns the same object as run_bam_pipeline().',
+            params: [
+                { name: 'seg_file', desc: 'Path to <id>.seg.txt' },
+                { name: 'bins_file / params_file', desc: 'Found automatically next to seg_file' },
+                { name: 'resegment', desc: 'Re-segment with the ichorCNA tumour fraction as purity (default TRUE)' },
+            ],
+            returns: 'CNAppR_segments object'
         },
         'read_bam_qc': {
             long: 'Reads a BAM file, counts reads per genomic bin, and applies GC-content correction. For WES, bins come from the capture kit BED; for WGS, fixed-size genome-wide tiles are used.',
@@ -817,7 +873,7 @@ km$pvalue  <span class="text-outline italic"># log-rank p-value</span>`,
                 { name: 'sequencing_type', desc: '"illumina" or "nanopore"' },
                 { name: 'experiment_type', desc: '"wes" or "wgs"' },
                 { name: 'targets_bed', desc: 'BED file with capture regions (WES only)' },
-                { name: 'bin_size', desc: 'Bin size in bp (default 500 kb; 1 Mb recommended for Nanopore)' },
+                { name: 'bin_size', desc: 'Bin size in bp (run_bam_pipeline chooses it by coverage: 500 kb at ≥10x, 1 Mb below)' },
                 { name: 'gc_correction', desc: 'Apply GC-LOESS normalisation (recommended)' },
             ],
             returns: 'QC object with $log2_ratio, $bins, $metadata'
@@ -883,9 +939,9 @@ km$pvalue  <span class="text-outline italic"># log-rank p-value</span>`,
             returns: 'ggplot2 object'
         },
         'plot_genome_wide_cna': {
-            long: 'ASCAT-style genome-wide CNA profile: per-bin log2 ratio dots coloured by CNA call (NEUT, HETD, GAIN, AMP) with segment mean lines superimposed. Supports tumour fraction and ploidy annotation in the subtitle. Output is compatible with both CBS and IchorCNA segments.',
+            long: 'ASCAT-style genome-wide CNA profile: per-bin log2 ratio dots coloured by CNA call (NEUT, HETD, GAIN, AMP) with segment mean lines superimposed. Supports tumour fraction and ploidy annotation in the subtitle. Works with the output of run_bam_pipeline() (CBS or ichorCNA) and, through read_ichorcna() or directly, with the files of a standalone ichorCNA run: their column names are renamed automatically.',
             params: [
-                { name: 'bins_data', desc: 'data.frame from read_bam_qc() with per-bin log2 ratios' },
+                { name: 'bins_data', desc: 'Per-bin log2 ratios: result$metadata$qc_data, read_bam_qc() or ichorCNA .correctedDepth.txt' },
                 { name: 'seg_data', desc: 'Segment data.frame with chr, loc.start, loc.end, seg.mean, call' },
                 { name: 'sample_id', desc: 'Sample label shown in the plot title' },
                 { name: 'tumor_fraction', desc: 'Numeric tumour fraction (optional, from IchorCNA)' },

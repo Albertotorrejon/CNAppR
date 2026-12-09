@@ -11,7 +11,8 @@ new_cnapp_segments(
   tumor_fraction = NA_real_,
   ploidy = NA_real_,
   scores = NULL,
-  metadata = list()
+  metadata = list(),
+  raw_segments = NULL
 )
 }
 \description{

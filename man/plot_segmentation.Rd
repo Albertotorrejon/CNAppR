@@ -41,14 +41,15 @@ Creates a genome-wide plot with:
 - Segments colored by type (original=black, resegmented=green)
 }
 \examples{
+demo <- system.file("extdata", "demo_coad_12.txt", package = "CNAppR")
+data <- read_cna_file(demo)
+id    <- unique(data$ID)[1]
+reseg <- resegment_sample(data, sample_id = id)
+plot_segmentation(data[data$ID == id, ], reseg, sample_id = id)
+
 \dontrun{
-  plot <- plot_segmentation(
-    original = orig_list[[1]],
-    resegmented = filt_list[[1]],
-    sample_id = "sample_001",
-    cytobands = l3
-  )
-  print(plot)
+  # After run_bam_pipeline(): segments before vs after re-segmentation
+  plot_segmentation(result$raw_segments, result$segments, sample_id = "S01")
 }
 
 }

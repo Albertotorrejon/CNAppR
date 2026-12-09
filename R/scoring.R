@@ -9,24 +9,27 @@
 #' @return Data frame with columns: FCS, BCS, GCS and row names as sample_names.
 #'
 #' @details
-#' Scores are calculated as:
-#' - **FCS** = count of focal alterations
-#' - **BCS** = count of chromosomal alterations + count of arm-level alterations
-#' - **GCS** = (FCS - mean(FCS)) / sd(FCS) + (BCS - mean(BCS)) / sd(BCS)
+#' Scores are sums of the per-segment weights assigned by
+#' \code{resegment_sample()} (column \code{score}), following CNApp:
+#' - **BCS** = sum of the amplitude weights of chromosomal and arm-level
+#'   alterations (1 low-level, 2 medium-level, 3 high-level; 2 for CN-LOH)
+#' - **FCS** = sum over focal alterations of amplitude weight x size weight,
+#'   where the size weight is 1 to 4 according to the fraction of the arm
+#'   covered (up to 5\%, 15\%, 30\% or more)
+#' - **GCS** = (FCS - mean(FCS)) / sd(FCS) + (BCS - mean(BCS)) / sd(BCS),
+#'   so it is relative to the cohort scored together
 #'
 #' If all scores are 0, normalization is skipped.
 #'
 #' @examples
-#' \dontrun{
-#'   sample_ids <- unique(as.character(data$ID))
-#'   reseg_list <- lapply(sample_ids, function(id) {
-#'     resegment_sample(data, sample_id = id)
-#'   })
-#'   names(reseg_list) <- sample_ids
+#' demo <- system.file("extdata", "demo_coad_12.txt", package = "CNAppR")
+#' data <- read_cna_file(demo)
+#' ids  <- unique(data$ID)[1:3]
+#' reseg_list <- lapply(ids, function(id) resegment_sample(data, sample_id = id))
+#' names(reseg_list) <- ids
 #'
-#'   scores <- calculate_cna_scores(reseg_list)
-#'   head(scores)
-#' }
+#' scores <- calculate_cna_scores(reseg_list)
+#' scores   # GCS is normalised across the samples scored together
 #'
 #' @export
 calculate_cna_scores <- function(reseg_list, sample_names = NULL) {
@@ -115,10 +118,19 @@ calculate_cna_scores <- function(reseg_list, sample_names = NULL) {
 #' - **Non-parametric**: Spearman correlation (numeric vs numeric), Kruskal-Wallis (categorical vs numeric)
 #'
 #' @examples
-#' \dontrun{
-#'   clinical_assoc <- test_clinical_association(scores, clinical_data)
-#'   print(clinical_assoc$pval_parametric)
-#' }
+#' demo <- system.file("extdata", "demo_coad_12.txt", package = "CNAppR")
+#' data <- read_cna_file(demo)
+#' ids  <- unique(data$ID)
+#' reseg_list <- lapply(ids, function(id) resegment_sample(data, sample_id = id))
+#' names(reseg_list) <- ids
+#' scores <- calculate_cna_scores(reseg_list)
+#'
+#' # one row per sample, named by sample ID
+#' clinical <- unique(data[, c("ID", "gender", "tumorLocation")])
+#' rownames(clinical) <- clinical$ID
+#' clinical$ID <- NULL
+#' res <- test_clinical_association(scores, clinical)
+#' res$pval_nonparametric
 #'
 #' @export
 test_clinical_association <- function(scores, clinical_data, method = "both") {

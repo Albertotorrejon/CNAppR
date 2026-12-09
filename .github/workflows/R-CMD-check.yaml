@@ -24,6 +24,9 @@ jobs:
         with:
           use-public-rspm: true
 
+      # pandoc is needed to build the vignette
+      - uses: r-lib/actions/setup-pandoc@v2
+
       # Hard dependencies plus the Suggests the tests exercise. The BSgenome
       # reference genomes (~1 GB each) are left out; tests that need them skip.
       - uses: r-lib/actions/setup-r-dependencies@v2
@@ -33,6 +36,8 @@ jobs:
             any::rcmdcheck
             any::testthat
             any::mockery
+            any::knitr
+            any::rmarkdown
             bioc::GenomicRanges
             bioc::IRanges
             bioc::Rsamtools
@@ -42,5 +47,5 @@ jobs:
       - uses: r-lib/actions/check-r-package@v2
         with:
           args: 'c("--no-manual", "--as-cran")'
-          build_args: 'c("--no-manual", "--no-build-vignettes")'
+          build_args: 'c("--no-manual")'
           upload-snapshots: true

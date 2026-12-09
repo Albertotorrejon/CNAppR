@@ -30,8 +30,13 @@ The file MUST contain the following columns:
 Additional columns (BAF, purity, clinical variables) are preserved.
 }
 \examples{
+# Demo installed with the package: 12 TCGA-COAD samples
+demo <- system.file("extdata", "demo_coad_12.txt", package = "CNAppR")
+data <- read_cna_file(demo)
+head(data)
+
 \dontrun{
-  data <- read_cna_file("sample_data.tsv", sep = "\t", dec = ".")
+  data <- read_cna_file("my_segments.tsv", sep = "\t", dec = ".")
 }
 
 }

@@ -8,16 +8,19 @@ new_cnapp_segments <- function(segments,
                                 tumor_fraction = NA_real_,
                                 ploidy         = NA_real_,
                                 scores         = NULL,
-                                metadata       = list()) {
+                                metadata       = list(),
+                                raw_segments   = NULL) {
   structure(
     list(
       segments       = segments,
+      raw_segments   = raw_segments,
       method         = method,
       coverage       = coverage,
       tumor_fraction = tumor_fraction,
       ploidy         = ploidy,
       scores         = scores,
-      metadata       = metadata
+      metadata       = metadata,
+      plots          = NULL
     ),
     class = "CNAppR_segments"
   )
@@ -29,14 +32,22 @@ new_cnapp_segments <- function(segments,
 #' @export
 print.CNAppR_segments <- function(x, ...) {
   cat("CNAppR_segments\n")
+  if (!is.null(x$metadata$sample_id))
+    cat("  Sample  :", x$metadata$sample_id, "\n")
   cat("  Method  :", x$method, "\n")
-  cat("  Coverage:", round(x$coverage, 2), "x\n")
+  if (!is.na(x$coverage))
+    cat("  Coverage:", round(x$coverage, 2), "x\n")
   if (!is.na(x$tumor_fraction))
     cat("  Tumor fraction:", round(x$tumor_fraction, 4), "\n")
   if (!is.na(x$ploidy))
     cat("  Ploidy  :", round(x$ploidy, 4), "\n")
   if (is.data.frame(x$segments))
-    cat("  Segments:", nrow(x$segments), "\n")
+    cat("  Segments:", nrow(x$segments),
+        if (is.data.frame(x$raw_segments))
+          paste0("(", nrow(x$raw_segments), " before re-segmentation)")
+        else "", "\n")
+  if (!is.null(x$plots))
+    cat("  Plots   :", paste(names(x$plots), collapse = ", "), "\n")
   invisible(x)
 }
 
@@ -51,11 +62,21 @@ print.CNAppR_segments <- function(x, ...) {
 as.data.frame.CNAppR_segments <- function(x, ...) x$segments
 
 #' Estimate mean sequencing coverage from read_bam_qc output
+#'
+#' When \code{read_length} is \code{NULL} and \code{qc_data} carries the
+#' \code{"read_stats"} attribute written by \code{read_bam_qc()}, coverage is
+#' computed from the real aligned nucleotides (correct for long reads).
+#' Otherwise it is mean reads per bin x \code{read_length} / bin width.
 #' @param qc_data Data frame from read_bam_qc().
-#' @param read_length Integer assumed read length in bp (default 150).
+#' @param read_length Integer read length in bp, or NULL (default) to use the
+#'   real read lengths measured in the BAM (falls back to 150 bp).
 #' @return Numeric estimated mean coverage (x-fold).
 #' @keywords internal
-.estimate_coverage <- function(qc_data, read_length = 150L) {
+.estimate_coverage <- function(qc_data, read_length = NULL) {
+  rs <- attr(qc_data, "read_stats")
+  if (is.null(read_length) && !is.null(rs) && isTRUE(rs$bases_in_bins > 0))
+    return(rs$nucleotides / rs$bases_in_bins)
+  if (is.null(read_length)) read_length <- 150L
   valid <- !is.na(qc_data$reads) & qc_data$reads > 0
   if (!any(valid)) return(0)
   bin_size <- stats::median(
@@ -75,19 +96,46 @@ as.data.frame.CNAppR_segments <- function(x, ...) x$segments
          "\nInstall with: BiocManager::install('", pkg, "')")
 }
 
-.check_bam <- function(bam_path) {
+# Returns the path of the BAM index, accepting both naming conventions:
+# sample.bam.bai (samtools default) and sample.bai (Picard / GATK).
+.find_bai <- function(bam_path) {
+  cands <- unique(c(paste0(bam_path, ".bai"),
+                    sub("\\.bam$", ".bai", bam_path, ignore.case = TRUE)))
+  cands <- cands[cands != bam_path]
+  hit   <- cands[file.exists(cands)]
+  if (length(hit) == 0L) NULL else hit[1L]
+}
+
+# Checks that the BAM and its index exist. With create_index = TRUE a missing
+# index is built with Rsamtools::indexBam() (same result as samtools index).
+.check_bam <- function(bam_path, create_index = FALSE) {
   if (!file.exists(bam_path))
-    stop("BAM file not found: ", bam_path)
-  bai_path <- paste0(bam_path, ".bai")
-  if (!file.exists(bai_path))
-    stop("BAM index (.bai) not found.\nRun: samtools index ",
-         basename(bam_path))
+    stop("BAM file not found: ", bam_path, call. = FALSE)
+  bai <- .find_bai(bam_path)
+  if (is.null(bai)) {
+    if (isTRUE(create_index)) {
+      .check_pkg("Rsamtools")
+      message("  No index found for ", basename(bam_path),
+              ": creating it with Rsamtools::indexBam()...")
+      bai <- Rsamtools::indexBam(bam_path)
+    } else {
+      stop("BAM index not found for ", basename(bam_path), ".\n",
+           "Looked for: ", basename(bam_path), ".bai and ",
+           sub("\\.bam$", ".bai", basename(bam_path), ignore.case = TRUE),
+           " in the same folder.\n",
+           "Create it with:  samtools index ", basename(bam_path), "\n",
+           "or in R:         Rsamtools::indexBam(\"", basename(bam_path), "\")\n",
+           "or call the function with create_index = TRUE.", call. = FALSE)
+    }
+  }
+  invisible(unname(bai))
 }
 
 # Validates that a paired normal BAM is compatible with the tumor BAM:
 # same chromosome names and lengths (same reference genome).
-.check_bam_compatibility <- function(tumor_bam, normal_bam) {
-  .check_bam(normal_bam)
+.check_bam_compatibility <- function(tumor_bam, normal_bam,
+                                     create_index = FALSE) {
+  .check_bam(normal_bam, create_index = create_index)
   t_hdr <- Rsamtools::scanBamHeader(tumor_bam)[[1]]$targets
   n_hdr <- Rsamtools::scanBamHeader(normal_bam)[[1]]$targets
   common <- intersect(names(t_hdr), names(n_hdr))
@@ -197,21 +245,22 @@ as.data.frame.CNAppR_segments <- function(x, ...) x$segments
 
   ann <- readRDS(fpath)
 
-  # Join key: chr + loc.start
-  bins_df <- data.frame(
-    chr       = as.character(GenomicRanges::seqnames(bins)),
-    loc.start = GenomicRanges::start(bins),
-    stringsAsFactors = FALSE
-  )
-  merged <- merge(bins_df, ann[, c("chr", "loc.start", "gc", "mappability")],
-                  by = c("chr", "loc.start"), all.x = TRUE, sort = FALSE)
+  # Join key: chr + loc.start. The chromosome is compared without the "chr"
+  # prefix, so BAMs aligned to Ensembl/NCBI references ("1", "2", ...) match
+  # the UCSC-style table ("chr1", ...). Before 1.6.0 such BAMs got no GC or
+  # mappability values at all and GC correction was silently skipped.
+  bam_key <- paste(sub("^chr", "", as.character(GenomicRanges::seqnames(bins))),
+                   GenomicRanges::start(bins))
+  ann_key <- paste(sub("^chr", "", as.character(ann$chr)), ann$loc.start)
+  m <- match(bam_key, ann_key)
 
-  # Restore original order (merge may reorder)
-  idx <- match(paste(bins_df$chr, bins_df$loc.start),
-               paste(merged$chr, merged$loc.start))
-  merged <- merged[idx, ]
+  n_match <- sum(!is.na(m))
+  if (n_match == 0L)
+    warning("No bin of the BAM matched the GC/mappability table ", fname,
+            " (check genome_build and chromosome names); GC correction ",
+            "will be skipped.", call. = FALSE)
 
-  list(gc = merged$gc, mappability = merged$mappability)
+  list(gc = ann$gc[m], mappability = ann$mappability[m])
 }
 
 # HMMcopy-style LOESS GC correction: outlier filtering + reads ~ GC regression.
@@ -610,10 +659,18 @@ as.data.frame.CNAppR_segments <- function(x, ...) x$segments
 #'   artefacts that are consistent across samples.  Must have been built with
 #'   the same genome_build, experiment_type, targets_bed, and gc_correction
 #'   settings.  Default NULL (no PoN normalization).
+#' @param create_index Logical. The BAM must be coordinate-sorted and indexed.
+#'   The index may be named \code{sample.bam.bai} (samtools) or
+#'   \code{sample.bai} (Picard / GATK) and must sit next to the BAM. If no
+#'   index is found and \code{create_index = TRUE}, it is created with
+#'   \code{Rsamtools::indexBam()}; with \code{FALSE} (default) the function
+#'   stops and prints the command to create it.
 #'
 #' @return Data frame with columns: chr, loc.start, loc.end, reads, log2_ratio,
 #'   bin_type.  If gc_correction = TRUE also includes gc.
 #'   If pon is provided, log2_ratio reflects PoN-normalised values.
+#'   The attribute \code{"read_stats"} stores the number of reads counted, the
+#'   aligned nucleotides and the mean read length, used to estimate coverage.
 #'
 #' @details
 #' Requires: Rsamtools, GenomicRanges (BiocManager::install(...))
@@ -677,7 +734,8 @@ read_bam_qc <- function(bam_path, bin_size = NULL, genome_build = "hg19",
                          split_targets = NULL,
                          target_bin_size = 1000L,
                          gc_loess_span = NULL,
-                         pon = NULL) {
+                         pon = NULL,
+                         create_index = FALSE) {
   sequencing_type <- match.arg(sequencing_type)
 
   # Auto-detect experiment_type when not provided: presence of a BED or kit -> WES
@@ -734,7 +792,7 @@ read_bam_qc <- function(bam_path, bin_size = NULL, genome_build = "hg19",
     }
   }
 
-  .check_bam(bam_path)
+  .check_bam(bam_path, create_index = create_index)
   .check_pkg("Rsamtools")
   .check_pkg("GenomicRanges")
 
@@ -830,6 +888,16 @@ read_bam_qc <- function(bam_path, bin_size = NULL, genome_build = "hg19",
   counts <- Rsamtools::countBam(bam_path, param = param)
 
   reads <- counts$records
+  # Real read statistics (used for coverage estimation): countBam reports the
+  # number of aligned nucleotides, so the mean read length comes for free.
+  read_stats <- list(
+    reads            = sum(as.numeric(counts$records)),
+    nucleotides      = sum(as.numeric(counts$nucleotides)),
+    bases_in_bins    = sum(as.numeric(GenomicRanges::width(bins))),
+    mean_read_length = if (sum(counts$records) > 0)
+      sum(as.numeric(counts$nucleotides)) / sum(as.numeric(counts$records))
+    else NA_real_
+  )
   total <- sum(reads)
   if (total == 0)
     stop("No reads counted in '", basename(bam_path),
@@ -842,7 +910,8 @@ read_bam_qc <- function(bam_path, bin_size = NULL, genome_build = "hg19",
   # -- Paired normal BAM: depth-normalised log2(tumour / normal) --------------
   if (!is.null(normal_bam)) {
     message("  Paired normal BAM: validating compatibility...")
-    .check_bam_compatibility(bam_path, normal_bam)
+    .check_bam_compatibility(bam_path, normal_bam,
+                             create_index = create_index)
 
     message("  Counting reads in normal BAM...")
     normal_param  <- Rsamtools::ScanBamParam(which      = bins,
@@ -966,6 +1035,7 @@ read_bam_qc <- function(bam_path, bin_size = NULL, genome_build = "hg19",
   if (!is.null(mappability))  out$mappability  <- mappability
   if (exists("normal_reads", inherits = FALSE)) out$normal_reads <- normal_reads
   if (exists("reads_raw",    inherits = FALSE)) out$reads_raw    <- reads_raw
+  attr(out, "read_stats") <- read_stats
 
   # -- PoN normalization ------------------------------------------------------
   if (!is.null(pon)) {
@@ -1225,7 +1295,10 @@ build_pon <- function(bam_paths,
     experiment_type = experiment_type,
     sequencing_type = sequencing_type,
     gc_correction   = gc_correction,
-    bin_size        = bin_size,
+    # store the bin size actually used (WGS), so run_bam_pipeline() can reuse it
+    bin_size        = if (experiment_type == "wgs" && is.null(bin_size))
+      as.integer(if (sequencing_type == "nanopore") 1000000L else 500000L)
+      else bin_size,
     created         = Sys.time()
   )
 
@@ -1242,112 +1315,235 @@ build_pon <- function(bam_paths,
 
 #' Coverage-aware BAM -> segmentation -> CNAppR pipeline
 #'
-#' Convenience wrapper that reads a BAM file, estimates coverage, and
-#' automatically routes to the appropriate segmentation method:
-#' CBS (Circular Binary Segmentation) for high-coverage samples
-#' (coverage >= coverage_threshold) or IchorCNA (HMM + tumor fraction
-#' estimation) for low-coverage / liquid biopsy samples
-#' (coverage < coverage_threshold). Returns a \code{CNAppR_segments} object.
+#' Runs the whole analysis of one BAM file in a single call: counts reads per
+#' bin (\code{read_bam_qc()}), estimates the coverage, segments the genome
+#' with CBS (high coverage) or ichorCNA (low coverage / cfDNA), re-segments
+#' and classifies the segments (\code{resegment_sample()}) and computes the
+#' CNA scores (FCS, BCS, GCS). Optionally draws and saves the plots.
 #'
-#' @param bam_path Character path to the indexed BAM file (.bai required).
-#' @param sample_id Character sample identifier.
+#' @section Input requirements:
+#' \itemize{
+#'   \item A coordinate-sorted BAM aligned to hg19 or hg38, \strong{with its
+#'     index} next to it (\code{sample.bam.bai} or \code{sample.bai}). Without
+#'     an index the function stops; \code{create_index = TRUE} creates it.
+#'   \item Chromosomes named \code{1..22, X, Y} or \code{chr1..chr22, chrX,
+#'     chrY}; other contigs are ignored.
+#'   \item WES: a capture kit BED (\code{targets_bed}) or a bundled kit
+#'     (\code{capture_kit}).
+#' }
+#'
+#' @section Method choice:
+#' With \code{method = "auto"} the estimated coverage decides:
+#' \code{< coverage_threshold} (10x) -> ichorCNA (HMM, also estimates tumour
+#' fraction and ploidy); \code{>= coverage_threshold} -> CBS. Coverage is
+#' computed from the aligned nucleotides actually counted in the BAM, so it is
+#' correct for long reads too. Force a method with \code{method = "CBS"} or
+#' \code{method = "ichorCNA"}.
+#'
+#' @section Bin size:
+#' The bin size is the resolution of the analysis: smaller bins see smaller
+#' alterations but each bin has fewer reads, so the profile is noisier. It
+#' therefore depends on \strong{coverage, not on the platform}: a
+#' high-coverage Nanopore run is analysed at 500 kb like Illumina, a
+#' low-pass Illumina run at 1 Mb. Bundled annotation:
+#' \tabular{lll}{
+#'   \strong{bin_size} \tab \strong{CBS (GC + mappability)} \tab \strong{ichorCNA (GC + map WIG)} \cr
+#'   500 kb \tab yes \tab yes \cr
+#'   1 Mb \tab yes \tab yes \cr
+#'   2 Mb, 10 Mb \tab yes \tab no (falls back to the CBS log2 ratios) \cr
+#'   other \tab no GC/mappability correction \tab no
+#' }
+#'
+#' @section Panel of Normals:
+#' \strong{By default the pipeline runs without a Panel of Normals (PoN)}, and
+#' says so in the console. Without a PoN each bin is corrected only for GC
+#' content (and mappability); recurrent, protocol-specific biases of some bins
+#' remain and appear as noise, mostly at low coverage and low tumour fraction.
+#' \itemize{
+#'   \item CBS branch: build a PoN with \code{build_pon()} from >= 5 normal
+#'     BAMs processed with the same protocol and pass it as \code{pon}.
+#'   \item ichorCNA branch: \code{pon} is \strong{not} used (ichorCNA
+#'     re-corrects the raw read counts with its own GC/mappability files).
+#'     Pass an ichorCNA panel instead:
+#'     \code{ichor_args = list(normalPanel = "PoN.rds")} - e.g. the panels
+#'     distributed with ichorCNA (\code{HD_ULP_PoN_hg38_1Mb_median_normAutosome_median.rds})
+#'     or one made with ichorCNA's \code{createPanelOfNormals.R}. Genome build
+#'     and bin size must match.
+#'   \item A matched normal (\code{normal_bam}) replaces the PoN in the CBS
+#'     branch.
+#' }
+#'
+#' @section ichorCNA parameters (\code{ichor_args}):
+#' CNAppR contains its own R implementation of the ichorCNA model, so all its
+#' parameters can be set. Names and meaning follow \code{runIchorCNA.R}:
+#' \tabular{lll}{
+#'   \strong{Name} \tab \strong{Default} \tab \strong{What it controls} \cr
+#'   normal \tab c(0.2, 0.4, 0.5, 0.6, 0.8) \tab Starting values for the normal
+#'     contamination (1 - tumour fraction). One run per value. For very low
+#'     tumour fraction use c(0.95, 0.99, 0.995, 0.999). \cr
+#'   ploidy \tab 2 \tab Starting tumour ploidy; several values = several runs
+#'     (ichorCNA recommends c(2, 3)). \cr
+#'   maxCN \tab 7 \tab Highest copy-number state. 3-5 for low tumour fraction. \cr
+#'   scStates \tab NULL \tab Subclonal states, e.g. c(1, 3). NULL = no
+#'     subclonal states. \cr
+#'   includeHOMD \tab FALSE \tab Add the homozygous deletion state (CN 0). \cr
+#'   txnE \tab 0.9999999 \tab Self-transition probability. Higher = fewer
+#'     segments. \cr
+#'   txnStrength \tab 1e7 \tab Pseudo-counts of the transition prior; keep its
+#'     exponent equal to the decimals of txnE. \cr
+#'   chrTrain \tab 1:22 \tab Chromosomes used to estimate the parameters. \cr
+#'   mapScoreThres \tab 0.9 \tab Minimum mappability; bins below are removed. \cr
+#'   lambdaScaleHyperParam \tab 3 \tab Prior on the variance of each state. \cr
+#'   estimateNormal / estimatePloidy / estimateScPrevalence \tab TRUE \tab
+#'     Estimate tumour fraction / ploidy / subclonal prevalence. \cr
+#'   maxFracCNASubclone / maxFracGenomeSubclone \tab 0.7 / 0.5 \tab Solutions
+#'     with more subclonal alterations than this are not selected. \cr
+#'   maxiter \tab 50 \tab Maximum EM iterations per run. \cr
+#'   normalPanel \tab NULL \tab Path to an ichorCNA panel of normals (.rds).
+#' }
+#' A misspelt name stops with the list of valid names. The arguments
+#' \code{maxiter}, \code{estimateNormal}, \code{estimatePloidy} and
+#' \code{normal_init} are kept for compatibility; \code{ichor_args} wins if
+#' both are given. All runs are stored in
+#' \code{result$metadata$ichor_solutions}.
+#'
+#' @section Re-segmentation from the pipeline:
+#' Every argument not listed here is passed through \code{...} to
+#' \code{resegment_sample()}, in both branches: \code{min_length},
+#' \code{max_dist_segm}, \code{dev_btw_segs}, \code{dev_tozero},
+#' \code{low_gain}, \code{low_loss}, \code{chrom_percent},
+#' \code{arm_percent}, \code{acrocentric}, \code{purity},
+#' \code{sample_type}, ... (see \code{?resegment_sample}). In the ichorCNA
+#' branch the defaults are \code{sample_type = "liquid_biopsy"} and
+#' \code{purity = <estimated tumour fraction>}; passing them overrides these
+#' defaults (\code{purity = NULL} switches off purity-scaled thresholds).
+#'
+#' @section Output files:
+#' With \code{out_dir} set, the function writes
+#' \code{<sample_id>_segments.tsv}, \code{<sample_id>_scores.tsv} and, if
+#' \code{plot = TRUE}, \code{<sample_id>_segmentation.png} (segments before
+#' vs after re-segmentation) and \code{<sample_id>_genome_wide.png}
+#' (per-bin log2 ratios and segments).
+#'
+#' @param bam_path Character path to the coordinate-sorted BAM file.
+#' @param sample_id Character sample identifier. Default \code{NULL}: taken
+#'   from the file name (\code{"tumour_01.bam"} -> \code{"tumour_01"}),
+#'   with spaces and unusual characters replaced by \code{"_"}.
 #' @param method Character one of \code{"auto"} (default), \code{"CBS"}, or
 #'   \code{"ichorCNA"}. \code{"auto"} selects based on coverage vs
 #'   \code{coverage_threshold}; \code{"CBS"} or \code{"ichorCNA"} forces the
 #'   method regardless of coverage.
 #' @param coverage_threshold Numeric threshold (default 10). Samples with
-#'   estimated coverage below this value are routed to IchorCNA; samples at or
+#'   estimated coverage below this value are routed to ichorCNA; samples at or
 #'   above are routed to CBS. Only used when \code{method = "auto"}.
-#' @param sequencing_type Character "illumina" or "nanopore".
-#' @param bin_size Integer bin size in bp for read counting.
-#'   Default 500000 (Illumina) or 1000000 (Nanopore).
-#' @param genome_build Character "hg19" or "hg38" (default "hg38").
+#' @param sequencing_type Character \code{"illumina"} (default) or
+#'   \code{"nanopore"}. Affects the default bin size, the mappability filter
+#'   and the CBS smoothing.
+#' @param bin_size Integer bin size in bp for read counting (WGS). Default
+#'   \code{NULL}: chosen by coverage, whatever the platform - 500000 (500 kb)
+#'   if the coverage estimated from the BAM index is \code{>= coverage_threshold},
+#'   1000000 (1 Mb) below it; with a \code{pon}, the PoN's bin size. A value
+#'   given by the user is always respected. See \emph{Bin size}.
+#' @param genome_build Character \code{"hg19"} or \code{"hg38"} (default).
 #' @param min_mapq Integer minimum mapping quality (default 20).
 #' @param gc_correction Logical, apply GC correction (default TRUE). Required
-#'   for reliable IchorCNA results.
+#'   for reliable ichorCNA results.
 #' @param alpha Numeric CBS significance level (default 0.01). CBS only.
 #' @param nperm Integer CBS permutations (default 10000). CBS only.
-#' @param experiment_type Character "wgs" or "wes", or NULL (default). Controls
-#'   whether bins come from fixed genome-wide windows ("wgs") or a capture kit
-#'   BED ("wes"). When NULL, auto-detected: "wes" if targets_bed or capture_kit
-#'   is provided, "wgs" otherwise.
-#' @param targets_bed Character path to a BED file with capture kit regions.
-#'   Only used when experiment_type = "wes". Default NULL.
+#' @param experiment_type Character "wgs" or "wes", or NULL (default):
+#'   auto-detected - "wes" if \code{targets_bed} or \code{capture_kit} is
+#'   given, "wgs" otherwise.
+#' @param targets_bed Character path to a BED file with capture kit regions
+#'   (WES). Default NULL.
 #' @param min_reads Integer minimum number of reads per bin (default 0).
-#' @param pon Optional Panel of Normals object from \code{build_pon()}.
-#'   Default NULL.
-#' @param read_length Integer assumed read length for coverage estimation
-#'   (default 150 bp).
-#' @param maxiter Integer maximum EM iterations for IchorCNA (default 50).
-#'   IchorCNA only.
-#' @param estimateNormal Logical, estimate normal contamination (default TRUE).
-#'   IchorCNA only.
-#' @param estimatePloidy Logical, estimate tumour ploidy (default TRUE).
-#'   IchorCNA only.
-#' @param ... Additional arguments passed to \code{resegment_sample()}
-#'   (e.g. purity, acrocentric, skip_resegmentation).
+#' @param pon Optional Panel of Normals from \code{build_pon()} (CBS branch
+#'   only - see \emph{Panel of Normals}). Default NULL.
+#' @param read_length Integer read length used to estimate coverage. Default
+#'   \code{NULL}: measured from the reads counted in the BAM.
+#' @param maxiter,estimateNormal,estimatePloidy,normal_init ichorCNA settings
+#'   kept for compatibility; prefer \code{ichor_args} (\code{normal_init} is
+#'   \code{ichor_args$normal}). Defaults: 50, TRUE, TRUE,
+#'   \code{c(0.2, 0.4, 0.5, 0.6, 0.8)}.
+#' @param ichor_args Named list of ichorCNA parameters (see
+#'   \emph{ichorCNA parameters}). Default \code{list()} (ichorCNA defaults).
+#' @param plot Logical. If TRUE, the segmentation plot and the genome-wide
+#'   plot are created and stored in \code{result$plots} (and saved as PNG when
+#'   \code{out_dir} is set). Default FALSE.
+#' @param out_dir Character folder where tables (and plots) are written.
+#'   Created if needed. Default NULL (nothing is written).
+#' @param ... Arguments passed to \code{resegment_sample()} (see
+#'   \emph{Re-segmentation from the pipeline}).
 #'
-#' @return A \code{CNAppR_segments} object with fields:
+#' @return A \code{CNAppR_segments} object (a list) with:
 #'   \describe{
-#'     \item{segments}{Data frame of classified CNA segments (CNAppR format).}
-#'     \item{scores}{Data frame with FCS, BCS and GCS scores for the sample.}
+#'     \item{segments}{Re-segmented and classified CNA segments.
+#'       \code{as.data.frame(result)} returns this table.}
+#'     \item{raw_segments}{Segments straight from CBS / ichorCNA, before
+#'       re-segmentation (needed by \code{plot_segmentation()}).}
+#'     \item{scores}{FCS, BCS and GCS of the sample.}
 #'     \item{method}{\code{"CBS"} or \code{"ichorCNA"}.}
 #'     \item{coverage}{Estimated mean coverage.}
-#'     \item{tumor_fraction}{Estimated tumor fraction (IchorCNA only; \code{NA}
-#'       for CBS).}
-#'     \item{ploidy}{Estimated tumour ploidy (IchorCNA only; \code{NA} for CBS).}
-#'     \item{metadata}{Named list: sample_id, genome_build, bin_size, qc_data.}
+#'     \item{tumor_fraction, ploidy}{Estimated by ichorCNA (\code{NA} for
+#'       CBS).}
+#'     \item{plots}{List of ggplot objects when \code{plot = TRUE}.}
+#'     \item{metadata}{List: sample_id, genome_build, bin_size, qc_data (per-bin
+#'       table used by \code{plot_genome_wide_cna()}), pon_used and, for
+#'       ichorCNA, ichor_args and ichor_solutions.}
 #'   }
-#'   Use \code{as.data.frame(result)} to extract the segment table for use with
-#'   \code{plot_genome_wide_cna()}, etc.
 #'
 #' @examples
 #' \dontrun{
-#'   # Auto-routing - IchorCNA for LP-WGS, CBS for high-coverage
-#'   result <- run_bam_pipeline(
-#'     "sample.bam",
-#'     sample_id       = "sample_01",
-#'     sequencing_type = "nanopore",
-#'     genome_build    = "hg38"
-#'   )
-#'   cat("Method:", result$method, "  TF:", result$tumor_fraction, "\n")
-#'   seg_df <- as.data.frame(result)
+#'   # Minimal call: method chosen by coverage, sample_id from the file name
+#'   result <- run_bam_pipeline("S01.bam", genome_build = "hg38")
+#'   result
+#'   result$scores
 #'
-#'   # Force IchorCNA for a liquid biopsy sample
+#'   # Low-pass Nanopore cfDNA, ichorCNA tuned for low tumour fraction,
+#'   # plots and tables written to results/
 #'   result <- run_bam_pipeline(
-#'     "ctdna.bam",
-#'     sample_id       = "LB01",
+#'     "LB01.bam",
 #'     method          = "ichorCNA",
 #'     sequencing_type = "nanopore",
-#'     genome_build    = "hg38"
+#'     ichor_args      = list(normal   = c(0.95, 0.99, 0.995, 0.999),
+#'                            ploidy   = 2,
+#'                            maxCN    = 3,
+#'                            scStates = NULL),
+#'     plot    = TRUE,
+#'     out_dir = "results"
 #'   )
 #'
-#'   # Force CBS for a high-coverage WGS sample
+#'   # Same, with the ichorCNA panel of normals
 #'   result <- run_bam_pipeline(
-#'     "tumor_wgs.bam",
-#'     sample_id       = "ST01",
-#'     method          = "CBS",
-#'     sequencing_type = "illumina",
-#'     genome_build    = "hg38"
+#'     "LB01.bam", method = "ichorCNA", sequencing_type = "nanopore",
+#'     ichor_args = list(normalPanel =
+#'       "HD_ULP_PoN_hg38_1Mb_median_normAutosome_median.rds")
 #'   )
 #'
-#'   # WES sample - CBS with capture kit BED
+#'   # High-coverage WGS with CBS and custom re-segmentation (passed by ...)
 #'   result <- run_bam_pipeline(
-#'     "sample_wes.bam",
-#'     sample_id       = "sample_02",
-#'     method          = "CBS",
-#'     sequencing_type = "illumina",
-#'     targets_bed     = "capture_kit.bed",
-#'     min_reads       = 10L
+#'     "ST01.bam",
+#'     method        = "CBS",
+#'     min_length    = 500000,
+#'     max_dist_segm = 2e6,
+#'     low_gain      = 0.15,
+#'     low_loss      = -0.15,
+#'     purity        = 0.6
 #'   )
+#'
+#'   # WES with a capture kit BED and a Panel of Normals
+#'   pon <- build_pon(c("N1.bam", "N2.bam", "N3.bam", "N4.bam", "N5.bam"),
+#'                    experiment_type = "wes", targets_bed = "kit.bed",
+#'                    genome_build = "hg38")
+#'   result <- run_bam_pipeline("T01.bam", targets_bed = "kit.bed",
+#'                              pon = pon, min_reads = 10L)
 #' }
 #'
-#' @param normal_init Numeric vector of initial normal-contamination values
-#'   tried by the IchorCNA HMM-EM (default \code{c(0.2, 0.4, 0.5, 0.6, 0.8)}).
+#' @seealso \code{\link{run_bam_batch}} for many BAM files,
+#'   \code{\link{read_ichorcna}} for results of an external ichorCNA run.
 #' @inheritParams read_bam_qc
 #' @export
 run_bam_pipeline <- function(bam_path,
-                              sample_id,
+                              sample_id           = NULL,
                               method              = c("auto", "CBS", "ichorCNA"),
                               coverage_threshold  = 10,
                               sequencing_type     = c("illumina", "nanopore"),
@@ -1368,20 +1564,63 @@ run_bam_pipeline <- function(bam_path,
                               target_bin_size     = 1000L,
                               gc_loess_span       = NULL,
                               pon                 = NULL,
-                              read_length         = 150L,
+                              read_length         = NULL,
                               maxiter             = 50L,
                               estimateNormal      = TRUE,
                               estimatePloidy      = TRUE,
                               normal_init         = c(0.2, 0.4, 0.5, 0.6, 0.8),
+                              ichor_args          = list(),
+                              create_index        = FALSE,
+                              plot                = FALSE,
+                              out_dir             = NULL,
                               ...) {
   method          <- match.arg(method)
   sequencing_type <- match.arg(sequencing_type)
   if (!is.null(experiment_type))
     experiment_type <- match.arg(experiment_type, c("wgs", "wes"))
 
+  if (is.null(sample_id)) {
+    sample_id <- .sample_id_from_path(bam_path)
+    message("  sample_id taken from the file name: '", sample_id, "'")
+  }
+  if (!is.character(sample_id) || length(sample_id) != 1L || !nzchar(sample_id))
+    stop("sample_id must be a single non-empty character string.", call. = FALSE)
+
+  # Validate ichorCNA settings before the (slow) read counting
+  ichor <- .resolve_ichor_args(
+    ichor_args,
+    base = list(maxiter = maxiter, estimateNormal = estimateNormal,
+                estimatePloidy = estimatePloidy, normal = normal_init)
+  )
+
   if (!gc_correction && method %in% c("auto", "ichorCNA"))
     warning("gc_correction = FALSE is not recommended for ichorCNA; ",
             "tumor fraction estimates may be unreliable.")
+
+  if (is.null(pon) && is.null(normal_bam) && is.null(ichor$normalPanel))
+    message("  Running without a Panel of Normals (pon = NULL): bins are ",
+            "corrected for GC/mappability only. See ?run_bam_pipeline ",
+            "('Panel of Normals').")
+
+  # Bin size chosen by coverage (WGS, when the user did not fix it):
+  # a quick estimate from the BAM index decides 500 kb (>= threshold) or
+  # 1 Mb (< threshold), whatever the platform. A PoN fixes its own bin size.
+  is_wes <- identical(experiment_type, "wes") || !is.null(targets_bed) ||
+            !is.null(capture_kit)
+  if (is.null(bin_size) && !is_wes) {
+    if (!is.null(pon) && !is.null(pon$bin_size)) {
+      bin_size <- as.integer(pon$bin_size)
+      message("  bin_size taken from the Panel of Normals: ", bin_size, " bp")
+    } else {
+      pre_cov <- .probe_coverage(bam_path, read_length = read_length)
+      if (!is.na(pre_cov)) {
+        bin_size <- if (pre_cov < coverage_threshold) 1000000L else 500000L
+        message("  Pre-estimated coverage from the BAM index: ",
+                round(pre_cov, 2), "x -> bin_size ", bin_size / 1000, " kb ",
+                "(set bin_size to override)")
+      }
+    }
+  }
 
   message("run_bam_pipeline [1/3]: Counting reads per bin...")
   qc_data <- read_bam_qc(
@@ -1401,10 +1640,12 @@ run_bam_pipeline <- function(bam_path,
     split_targets       = split_targets,
     target_bin_size     = target_bin_size,
     gc_loess_span       = gc_loess_span,
-    pon                 = pon
+    pon                 = pon,
+    create_index        = create_index
   )
 
-  coverage <- .estimate_coverage(qc_data, read_length = as.integer(read_length))
+  coverage <- .estimate_coverage(
+    qc_data, read_length = if (is.null(read_length)) NULL else as.integer(read_length))
   message("  Estimated coverage: ", round(coverage, 2), "x")
 
   chosen <- switch(method,
@@ -1416,6 +1657,21 @@ run_bam_pipeline <- function(bam_path,
     message("  Coverage ", round(coverage, 2), "x ",
             if (chosen == "ichorCNA") "<" else ">=",
             " threshold ", coverage_threshold, "x -> ", chosen)
+
+  resolved_bin_size <- if (is.null(bin_size)) {
+    if (sequencing_type == "nanopore") 1000000L else 500000L
+  } else {
+    as.integer(bin_size)
+  }
+
+  if (chosen == "ichorCNA" && !is.null(pon))
+    warning("pon (from build_pon()) is not applied in the ichorCNA branch: ",
+            "ichorCNA re-corrects the raw read counts with its own ",
+            "GC/mappability files. Use ichor_args = list(normalPanel = ",
+            "'<ichorCNA PoN .rds>') instead.", call. = FALSE)
+  if (chosen == "CBS" && !is.null(ichor$normalPanel))
+    message("  ichor_args$normalPanel is ignored: CBS was selected ",
+            "(use pon = build_pon(...) for CBS).")
 
   if (chosen == "CBS") {
     message("run_bam_pipeline [2/3]: CBS segmentation (", sequencing_type, ")...")
@@ -1436,31 +1692,28 @@ run_bam_pipeline <- function(bam_path,
       ploidy         = NA_real_,
       metadata       = list(sample_id    = sample_id,
                             genome_build = genome_build,
-                            bin_size     = bin_size,
-                            qc_data      = qc_data)
+                            bin_size     = resolved_bin_size,
+                            qc_data      = qc_data),
+      raw_segments   = seg_data
     )
   } else {
     message("run_bam_pipeline [2/3]: IchorCNA HMM segmentation...")
-    resolved_bin_size <- if (is.null(bin_size)) {
-      if (sequencing_type == "nanopore") 1000000L else 500000L
-    } else {
-      as.integer(bin_size)
-    }
     res <- .run_ichorcna(
       qc_data        = qc_data,
       sample_id      = sample_id,
       coverage       = coverage,
       genome_build   = genome_build,
       bin_size       = resolved_bin_size,
-      maxiter        = as.integer(maxiter),
-      estimateNormal = estimateNormal,
-      estimatePloidy = estimatePloidy,
-      normal_init    = normal_init,
+      ichor          = ichor,
       ...
     )
-    res$metadata$qc_data <- qc_data
     out <- res
   }
+  out$metadata$pon_used <- if (chosen == "CBS" && !is.null(pon)) "pon (build_pon)"
+    else if (chosen == "CBS" && !is.null(normal_bam)) "normal_bam"
+    else if (chosen == "ichorCNA" && !is.null(ichor$normalPanel))
+      basename(ichor$normalPanel)
+    else "none"
 
   # Compute CNA scores and attach to the result object
   seg_list <- stats::setNames(list(out$segments), sample_id)
@@ -1469,6 +1722,88 @@ run_bam_pipeline <- function(bam_path,
     error = function(e) { warning("Score computation failed: ", e$message); NULL }
   )
 
+  if (isTRUE(plot)) out$plots <- .pipeline_plots(out)
+  if (!is.null(out_dir)) .write_pipeline_outputs(out, out_dir)
+
   out
 }
 
+
+# --- pipeline helpers ---------------------------------------------------------
+
+# Fast coverage estimate before counting: mapped reads on chromosomes 1-22, X,
+# Y from the BAM index (idxstats) x mean read length (from the first reads, or
+# read_length) / length of those chromosomes. Returns NA if it cannot be
+# computed (no index, unusual BAM); the caller then keeps its defaults.
+.probe_coverage <- function(bam_path, read_length = NULL, n_reads = 20000L) {
+  tryCatch({
+    if (!requireNamespace("Rsamtools", quietly = TRUE)) return(NA_real_)
+    bai <- .find_bai(bam_path)
+    if (is.null(bai)) return(NA_real_)
+    st  <- Rsamtools::idxstatsBam(bam_path, index = bai)
+    std <- grepl("^(chr)?([0-9]{1,2}|X|Y)$", st$seqnames)
+    if (!any(std)) return(NA_real_)
+    if (is.null(read_length)) {
+      bf <- Rsamtools::BamFile(bam_path, index = bai, yieldSize = n_reads)
+      open(bf); on.exit(close(bf), add = TRUE)
+      qw <- Rsamtools::scanBam(bf, param = Rsamtools::ScanBamParam(
+        what = "qwidth",
+        flag = Rsamtools::scanBamFlag(isUnmappedQuery = FALSE)))[[1]]$qwidth
+      qw <- qw[!is.na(qw)]
+      if (length(qw) == 0L) return(NA_real_)
+      read_length <- mean(qw)
+    }
+    sum(as.numeric(st$mapped[std])) * as.numeric(read_length) /
+      sum(as.numeric(st$seqlength[std]))
+  }, error = function(e) NA_real_)
+}
+
+# "dir/Tumour 01.sorted.bam" -> "Tumour_01.sorted"
+.sample_id_from_path <- function(path) {
+  id <- sub("\\.bam$", "", basename(path), ignore.case = TRUE)
+  id <- gsub("[^A-Za-z0-9._-]+", "_", id)
+  id <- gsub("^_+|_+$", "", id)
+  if (!nzchar(id)) id <- "sample"
+  id
+}
+
+# Segmentation plot (before vs after re-segmentation) and genome-wide plot.
+.pipeline_plots <- function(res) {
+  sid   <- res$metadata$sample_id
+  plots <- list()
+  if (is.data.frame(res$raw_segments) && nrow(res$raw_segments) > 0L)
+    plots$segmentation <- tryCatch(
+      plot_segmentation(res$raw_segments, res$segments, sample_id = sid),
+      error = function(e) {
+        warning("Segmentation plot failed for ", sid, ": ",
+                conditionMessage(e), call. = FALSE); NULL })
+  if (is.data.frame(res$metadata$qc_data))
+    plots$genome_wide <- tryCatch(
+      plot_genome_wide_cna(
+        res$metadata$qc_data, res$segments, sample_id = sid,
+        tumor_fraction = if (is.na(res$tumor_fraction)) NULL else res$tumor_fraction,
+        ploidy         = if (is.na(res$ploidy)) NULL else res$ploidy),
+      error = function(e) {
+        warning("Genome-wide plot failed for ", sid, ": ",
+                conditionMessage(e), call. = FALSE); NULL })
+  Filter(Negate(is.null), plots)
+}
+
+.write_pipeline_outputs <- function(res, out_dir) {
+  dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+  sid <- res$metadata$sample_id
+  utils::write.table(res$segments, file.path(out_dir, paste0(sid, "_segments.tsv")),
+                     sep = "\t", quote = FALSE, row.names = FALSE)
+  if (!is.null(res$scores))
+    utils::write.table(data.frame(sample = rownames(res$scores), res$scores,
+                                  check.names = FALSE),
+                       file.path(out_dir, paste0(sid, "_scores.tsv")),
+                       sep = "\t", quote = FALSE, row.names = FALSE)
+  if (!is.null(res$plots$segmentation))
+    ggplot2::ggsave(file.path(out_dir, paste0(sid, "_segmentation.png")),
+                    res$plots$segmentation, width = 12, height = 4, dpi = 150)
+  if (!is.null(res$plots$genome_wide))
+    ggplot2::ggsave(file.path(out_dir, paste0(sid, "_genome_wide.png")),
+                    res$plots$genome_wide, width = 12, height = 4, dpi = 150)
+  invisible(out_dir)
+}

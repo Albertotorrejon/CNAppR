@@ -9,7 +9,8 @@ compute_region_frequencies(
   reference_file,
   gain_thr = 0.2,
   loss_thr = -0.2,
-  sample_names = NULL
+  sample_names = NULL,
+  gaps = c("ignore", "neutral")
 )
 }
 \arguments{
@@ -32,6 +33,15 @@ output if present.}
 \item{sample_names}{Character vector of sample identifiers. If \code{NULL}
 (default) the names of \code{resegmented_list} are used; if the list is
 unnamed, samples are labelled \code{"sample_1"}, \code{"sample_2"}, etc.}
+
+\item{gaps}{How to treat the parts of a region that no segment covers.
+\code{"ignore"} (default) averages over the covered part only, as the
+CNApp application does; use it for complete segmentations, where gaps are
+stretches without data (centromeres, unmappable or filtered bins).
+\code{"neutral"} counts uncovered stretches as unaltered (log2 ratio 0),
+as in the formula of the CNApp paper; use it when the input lists only
+altered segments, otherwise a short focal event would stand for the whole
+region.}
 }
 \value{
 A data frame with the same rows as \code{reference_file} plus two
@@ -50,17 +60,30 @@ using the weighted-mean methodology of the original CNApp tool
 }
 \details{
 For each sample x reference region, the function computes a length-weighted
-mean copy-number ratio from all overlapping copy-number segments:
-\deqn{
-  \bar{m} = \frac{\sum_j m_j \cdot w_j}{\sum_j w_j}, \quad
-  w_j = \min\!\left(\frac{\ell_j^{\cap}}{L_{\text{region}}},\, 1\right)
-}
-where \eqn{\ell_j^{\cap}} is the overlap length between segment \eqn{j}
-and the reference region and \eqn{L_{\text{region}}} is the region length.
+mean copy-number ratio from all overlapping copy-number segments, with
+weights \eqn{w_j = \min(\ell_j^{\cap} / L_{\text{region}}, 1)}, where
+\eqn{\ell_j^{\cap}} is the overlap length between segment \eqn{j} and the
+region and \eqn{L_{\text{region}}} is the region length.
+
+With \code{gaps = "ignore"} the mean is taken over the covered part of the
+region,
+\deqn{\bar{m} = \frac{\sum_j m_j \cdot w_j}{\sum_j w_j},}
+which is what the CNApp application computes
+(\code{compare.locations.extract.means}). With \code{gaps = "neutral"} it is
+taken over the whole region,
+\deqn{\bar{m} = \sum_j m_j \cdot w_j,}
+which is the window mean given in the Methods of Franch-Expósito et al.
+(2020). Both are identical when the segments cover the region completely.
 
 The weighted mean is then classified against \code{gain_thr} and
 \code{loss_thr}. A region with no overlapping segments receives a mean of
 zero (neutral).
+
+When \code{gaps = "ignore"} and the segments of a typical sample cover less
+than half of the reference regions, a warning suggests
+\code{gaps = "neutral"}: such sparse input usually lists only the altered
+segments, and averaging over the covered part alone would inflate the
+frequencies.
 
 This replicates the pipeline used in the original CNApp Shiny application
 for cohorts with \eqn{\ge 150} samples (functions
@@ -68,14 +91,19 @@ for cohorts with \eqn{\ge 150} samples (functions
 \code{classify.values}).
 }
 \examples{
-\dontrun{
-  # Arm-level frequencies with default thresholds
-  arm_ref <- system.file(
-    "aux_files/segmented_files_hg19/autosomes_hg19_by_arms.txt",
-    package = "CNAppR"
-  )
-  freq <- compute_region_frequencies(reseg_list, arm_ref)
-  head(freq)
-}
+demo <- system.file("extdata", "demo_coad_12.txt", package = "CNAppR")
+data <- read_cna_file(demo)
+ids  <- unique(data$ID)[1:3]
+reseg_list <- lapply(ids, function(id) resegment_sample(data, sample_id = id))
+names(reseg_list) <- ids
+
+# Arm-level frequencies (hg19 autosomal arms) with default thresholds
+arms <- get_cytobands_data("level3")
+arms <- arms[arms$chr <= 22, c("chr", "start", "end", "label")]
+freq <- compute_region_frequencies(reseg_list, arms)
+head(freq)
+
+# Input that lists only altered segments: count gaps as unaltered
+freq_n <- compute_region_frequencies(reseg_list, arms, gaps = "neutral")
 
 }

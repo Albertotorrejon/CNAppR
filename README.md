@@ -43,46 +43,86 @@ docker run --rm -it -v "$PWD":/data cnappr   # opens R with CNAppR installed; yo
 
 ## BAM pipeline
 
-`run_bam_pipeline()` takes a single aligned BAM file and returns a ready-to-use segment table. Internally it performs read counting per genomic bin, GC content correction, mappability filtering, and CBS segmentation via `DNAcopy`. The `sequencing_type` argument controls bin size defaults and outlier smoothing: use `"illumina"` for standard short-read data and `"nanopore"` for long-read low-pass WGS.
+`run_bam_pipeline()` takes one aligned BAM file and runs the whole analysis: read counting per genomic bin, GC/mappability correction, segmentation (CBS or ichorCNA, chosen by coverage), re-segmentation and classification, and CNA scores. It returns a `CNAppR_segments` object; `as.data.frame(result)` gives the segment table used by every downstream function.
+
+**Input requirements:** a coordinate-sorted BAM (hg19 or hg38) **with its index next to it** (`sample.bam.bai` or `sample.bai`). Without an index the tool stops and prints the command to create it (`samtools index sample.bam`), or use `create_index = TRUE`. `sample_id` is optional: by default it is the file name without `.bam`.
 
 ```r
-# WES — Illumina short-read
-seg_wes <- run_bam_pipeline(
-  bam_path        = "tumor.bam",
-  sample_id       = "sample_01",
-  sequencing_type = "illumina",
-  targets_bed     = "capture_kit.bed",   # restricts counting to exon targets
-  genome_build    = "hg19"
-)
+# Minimal call: method and bin size chosen by coverage
+result <- run_bam_pipeline("S01.bam", genome_build = "hg38")
+result$segments        # re-segmented, classified segments
+result$raw_segments    # CBS / ichorCNA segments before re-segmentation
+result$scores          # FCS, BCS, GCS
+result$tumor_fraction  # ichorCNA only
 
-# WGS — Nanopore low-pass cfDNA
-seg_wgs <- run_bam_pipeline(
-  bam_path        = "cfDNA_nanopore.bam",
-  sample_id       = "sample_01",
-  sequencing_type = "nanopore",
-  bin_size        = 1000000L,            # 1 Mb bins recommended for low-pass
-  genome_build    = "hg19"
-)
+# WES — Illumina short-read
+result <- run_bam_pipeline("tumor.bam", targets_bed = "capture_kit.bed",
+                           genome_build = "hg19")
+
+# Nanopore low-pass cfDNA, with plots and tables written to results/
+result <- run_bam_pipeline("cfDNA.bam", sequencing_type = "nanopore",
+                           plot = TRUE, out_dir = "results")
 ```
 
-Both functions return a data frame with columns `chr`, `loc.start`, `loc.end`, `seg.mean` compatible with all downstream CNAppR functions.
+> **Coverage routing and bin size:** below 10× (`coverage_threshold`) the sample goes to CNAppR's implementation of [ichorCNA](https://github.com/broadinstitute/ichorCNA) (segmentation + tumour fraction and ploidy), above it to CBS. The bin size follows coverage, not platform: 500 kb at ≥ 10×, 1 Mb below (a user `bin_size` is always respected). Coverage is computed from the nucleotides actually read, so it is correct for long reads.
 
-> **Coverage routing:** when the estimated mean coverage is below 10×, CNAppR automatically delegates to [ichorCNA](https://github.com/broadinstitute/ichorCNA) for segmentation and tumour fraction estimation. This is the recommended path for low-pass WGS and liquid biopsy cfDNA samples. Above 10×, the built-in CBS pipeline is used.
+### Re-segmentation from the pipeline
+
+Every argument `run_bam_pipeline()` does not know is passed to `resegment_sample()`:
+
+```r
+result <- run_bam_pipeline("S01.bam", min_length = 5e5, max_dist_segm = 2e6,
+                           low_gain = 0.15, low_loss = -0.15, acrocentric = FALSE)
+```
+
+### ichorCNA parameters
+
+All ichorCNA parameters can be set with `ichor_args`, using the names of `runIchorCNA.R` (`normal`, `ploidy`, `maxCN`, `scStates`, `includeHOMD`, `txnE`, `txnStrength`, `chrTrain`, `mapScoreThres`, `normalPanel`, ...). See `?run_bam_pipeline`.
+
+```r
+# Low tumour fraction cfDNA
+result <- run_bam_pipeline("cfDNA.bam", method = "ichorCNA",
+  ichor_args = list(normal = c(0.95, 0.99, 0.995, 0.999), ploidy = 2,
+                    maxCN = 3, scStates = NULL, estimateScPrevalence = FALSE))
+```
 
 ### Panel of Normals (PoN)
 
-For WES cohorts, a Panel of Normals corrects for systematic technical biases (probe efficiency, GC waves) that are consistent across samples. Build a PoN once from matched normal BAMs and pass it to every tumour run:
+**By default the pipeline runs without a Panel of Normals** (and says so): bins are corrected for GC content and mappability only, so recurrent protocol-specific biases remain as noise. With ≥ 5 normals processed with the same protocol:
 
 ```r
-pon <- build_pon(
-  bam_paths       = c("normal1.bam", "normal2.bam", "normal3.bam"),
-  genome_build    = "hg19",
-  experiment_type = "wes"
-)
+# CBS branch: CNAppR PoN
+pon <- build_pon(c("N1.bam", "N2.bam", "N3.bam", "N4.bam", "N5.bam"),
+                 genome_build = "hg19", experiment_type = "wes",
+                 targets_bed = "capture_kit.bed")
+result <- run_bam_pipeline("tumor.bam", targets_bed = "capture_kit.bed",
+                           genome_build = "hg19", pon = pon)
 
-seg <- run_bam_pipeline("tumor.bam", sample_id = "sample_01",
-                         sequencing_type = "illumina",
-                         genome_build = "hg19", pon = pon)
+# ichorCNA branch: ichorCNA panel of normals (pon is not used by ichorCNA)
+result <- run_bam_pipeline("cfDNA.bam", method = "ichorCNA",
+  ichor_args = list(normalPanel = "HD_ULP_PoN_hg38_1Mb_median_normAutosome_median.rds"))
+```
+
+### Many samples
+
+```r
+res <- run_bam_batch("bams/", out_dir = "results", sequencing_type = "nanopore",
+                     workers = 4)
+res$summary   # one row per BAM (status, method, coverage, TF, ploidy, ...)
+res$scores    # scores of the whole batch (GCS is normalised across samples)
+```
+
+All BAMs and indexes are checked before starting; a failing sample is logged in `errors.log` and the rest continue. `out_dir` receives `segments.tsv`, `scores.tsv`, `summary.tsv`, one segmentation and one genome-wide PNG per sample and `genome_wide_all.pdf`.
+
+### Results of an external ichorCNA run
+
+If ichorCNA was run outside CNAppR, `read_ichorcna()` reads its files (`.seg.txt`, `.correctedDepth.txt` or `.cna.seg`, `.params.txt`) and returns the same object as the pipeline, with the columns renamed to CNAppR's (`chrom` → `chr`, `start` → `loc.start`, `seg.median.logR` → `seg.mean`, `log2_TNratio_corrected` → `log2_ratio`):
+
+```r
+result <- read_ichorcna("ichor_out/S01.seg.txt")
+plot_genome_wide_cna(result$metadata$qc_data, as.data.frame(result),
+                     sample_id = "S01", tumor_fraction = result$tumor_fraction,
+                     ploidy = result$ploidy)
 ```
 
 ### Combining WES and WGS samples
@@ -121,7 +161,7 @@ Optional columns preserved throughout the pipeline: `BAF`, `purity`.
 
 `resegment_sample()` processes one sample at a time and requires the full data frame plus a `sample_id` argument. To run it across a full cohort, iterate over all unique sample identifiers using `lapply`.
 
-`calculate_cna_scores()` then summarises the CNA burden of each sample into three orthogonal scores:
+`calculate_cna_scores()` then summarises the CNA burden of each sample into three scores:
 
 ```r
 library(CNAppR)
@@ -129,12 +169,13 @@ library(CNAppR)
 # Load pre-segmented data (or use output from run_bam_pipeline)
 data <- read_cna_file("path/to/segments.txt")
 
-# Example with the bundled TCGA-LIHC dataset (354 samples)
-data <- read_cna_file(
-  system.file("models", "datos TFM",
-              "LIHC_354_cnvsegments_input_scores_nopurity.txt",
-              package = "CNAppR")
-)
+# Small demo installed with the package: 12 TCGA-COAD samples
+data <- read_cna_file(system.file("extdata", "demo_coad_12.txt", package = "CNAppR"))
+
+# Example with the TCGA-LIHC dataset (354 samples), available in the GitHub
+# repository (inst/models/datos TFM/, not installed with the package). The file
+# lists only altered segments: stretches without a segment are unaltered.
+data <- read_cna_file("inst/models/datos TFM/LIHC_354_cnvsegments_input_scores_nopurity.txt")
 
 # Re-segment the full cohort
 sample_ids <- unique(data$ID)
@@ -143,21 +184,21 @@ seg <- lapply(sample_ids, function(id) {
            error = function(e) { warning(id, ": ", conditionMessage(e)); NULL })
 })
 names(seg) <- sample_ids
-seg <- Filter(Negate(is.null), seg)
+seg <- Filter(Negate(is.null), seg)  # 345 samples: 9 have no segment longer than 100 kb
 
 # Compute CNA scores
 scores <- calculate_cna_scores(seg)
-head(scores)
-#>              FCS BCS    GCS
-#> TCGA-2Y-A9GS   2   3  0.82
-#> TCGA-DD-A1QA   0   1 -0.54
+round(head(scores, 2), 2)
+#>              FCS BCS   GCS
+#> TCGA-2Y-A9GS  32   9 -0.44
+#> TCGA-2Y-A9GT  12   3 -1.87
 ```
 
 | Score | Description |
 |---|---|
-| **FCS** | Focal CNA Score — length-weighted burden of sub-arm alterations |
-| **BCS** | Broad CNA Score — count of arm-level and chromosomal alterations |
-| **GCS** | Global CNA Score — normalised linear combination of FCS and BCS |
+| **FCS** | Focal CNA Score — sum over sub-arm alterations of an amplitude weight (1–3) times a size weight (1–4, by the fraction of the arm covered) |
+| **BCS** | Broad CNA Score — sum of the amplitude weights (1–3; 2 for CN-LOH) of arm-level and chromosomal alterations |
+| **GCS** | Global CNA Score — sum of the z-scores of FCS and BCS, so it is relative to the cohort scored together |
 
 High GCS samples typically show chromosomal instability (CIN) patterns; high FCS with low BCS is characteristic of focal amplifications (e.g. oncogene amplicons).
 
@@ -172,18 +213,22 @@ CNAppR provides three complementary plot functions:
 - `plot_segmentation()` — side-by-side comparison of original and re-segmented profiles for QC
 
 ```r
-# Cohort-level frequency profile
-arm_ref <- system.file("aux_files/segmented_files_hg19/autosomes_hg19_by_arms.txt",
-                       package = "CNAppR")
-freq <- compute_region_frequencies(seg, arm_ref, gain_thr = 0.23, loss_thr = -0.23)
-plot_frequency_profile(freq, title = "Copy Number Frequency | TCGA-LIHC")
+# Cohort-level frequency profile by chromosome arm (hg19 autosomes)
+arms <- get_cytobands_data("level3")
+arms <- arms[arms$chr <= 22, c("chr", "start", "end", "label")]
+# The bundled LIHC file lists only altered segments, so uncovered stretches must
+# count as unaltered (gaps = "neutral"). For complete segmentations, such as the
+# output of run_bam_pipeline(), keep the default gaps = "ignore".
+freq <- compute_region_frequencies(seg, arms, gaps = "neutral")
+plot_frequency_profile(freq, title = "Copy Number Frequency | TCGA-LIHC (n = 345)")
 
-# Single-sample genome-wide profile (requires bins from read_bam_qc or run_bam_pipeline)
-plot_genome_wide_cna(bins_data, seg_data, sample_id = "sample_01",
-                     tumor_fraction = 0.48, ploidy = 1.96)
+# Single-sample genome-wide profile (after run_bam_pipeline() or read_ichorcna())
+plot_genome_wide_cna(result$metadata$qc_data, as.data.frame(result),
+                     sample_id = "sample_01",
+                     tumor_fraction = result$tumor_fraction, ploidy = result$ploidy)
 
 # QC: before / after re-segmentation
-plot_segmentation(original_data, resegmented_data, sample_id = "sample_01")
+plot_segmentation(result$raw_segments, result$segments, sample_id = "sample_01")
 ```
 
 ![Genome-wide CNA profiles — Nanopore WGS](docs/img/nanopore_profiles.png)
