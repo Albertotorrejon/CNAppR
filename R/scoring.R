@@ -102,8 +102,11 @@ calculate_cna_scores <- function(reseg_list, sample_names = NULL) {
 
 #' Test Clinical Association
 #'
-#' Performs parametric (correlation) and non-parametric (Kruskal-Wallis, Wilcoxon)
-#' tests between CNA scores and clinical variables.
+#' Tests each CNA score against each clinical variable: ANOVA (parametric) and
+#' Kruskal-Wallis (non-parametric) for categorical variables, Pearson and
+#' Spearman correlation for numeric ones. With two groups ANOVA gives the same
+#' p-value as Student's t-test and Kruskal-Wallis is equivalent to the Wilcoxon
+#' rank-sum test.
 #'
 #' @param scores Data frame with CNA scores (rows = samples, cols = FCS, BCS, GCS, etc.).
 #' @param clinical_data Data frame with clinical variables (rows = samples, cols = variables).

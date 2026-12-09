@@ -44,8 +44,9 @@ WES: CNVkit flat-reference style LOESS in log2 space via BSgenome.
 Recommended for all experiment types.}
 
 \item{sequencing_type}{Character "illumina" or "nanopore". Controls
-mappability filtering (Illumina only), CBS smooth.region, default
-bin_size, and GC LOESS span. Does NOT determine WGS vs WES.}
+CBS smooth.region, default bin_size and GC LOESS span (and the
+mappability filter when the annotation table has mappability values;
+the bundled tables contain GC only). Does NOT determine WGS vs WES.}
 
 \item{experiment_type}{Character "wes" or "wgs" (default "wgs").
 "wes": bins from targets_bed; zero-read bins become NA.
@@ -138,8 +139,8 @@ Requires: Rsamtools, GenomicRanges (BiocManager::install(...))
 
 **WES vs WGS mode**
 Use experiment_type = "wes" for exome/targeted data and "wgs" for
-whole-genome. sequencing_type only affects mappability filtering and
-CBS smoothing - you can have Illumina WGS or Nanopore WES independently.
+whole-genome. sequencing_type only affects the default bin size, the GC
+LOESS span and CBS smoothing - you can have Illumina WGS or Nanopore WES independently.
 
 **Automatic standard exome BED**
 When experiment_type = "wes" and targets_bed = NULL, the function
@@ -150,8 +151,8 @@ Generate it once with: source("inst/scripts/generate_standard_exome_bed.R")
 **GC correction - WGS vs WES**
 For WGS, GC correction follows the HMMcopy approach: IQR-based outlier
 filtering + LOESS regression (span = 0.03) on raw read counts, then
-median normalisation. Pre-computed GC/mappability tables are used
-(500kb, 1Mb, 2Mb, 10Mb; hg19/hg38).
+median normalisation. Pre-computed GC tables are used (500kb, 1Mb,
+2Mb, 10Mb; hg19/hg38); they contain no mappability values.
 
 For WES with gc_correction = TRUE, a different (CNVkit flat-reference style)
 approach is used: LOESS is fitted on log2(reads) ~ GC in log2 space

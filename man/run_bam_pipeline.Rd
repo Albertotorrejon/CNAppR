@@ -56,8 +56,8 @@ estimated coverage below this value are routed to ichorCNA; samples at or
 above are routed to CBS. Only used when \code{method = "auto"}.}
 
 \item{sequencing_type}{Character \code{"illumina"} (default) or
-\code{"nanopore"}. Affects the default bin size, the mappability filter
-and the CBS smoothing.}
+\code{"nanopore"}. Affects the GC LOESS span and the CBS smoothing (and
+the bin size only if the coverage cannot be estimated from the index).}
 
 \item{experiment_type}{Character "wgs" or "wes", or NULL (default):
 auto-detected - "wes" if \code{targets_bed} or \code{capture_kit} is
@@ -215,11 +215,10 @@ therefore depends on \strong{coverage, not on the platform}: a
 high-coverage Nanopore run is analysed at 500 kb like Illumina, a
 low-pass Illumina run at 1 Mb. Bundled annotation:
 \tabular{lll}{
-  \strong{bin_size} \tab \strong{CBS (GC + mappability)} \tab \strong{ichorCNA (GC + map WIG)} \cr
-  500 kb \tab yes \tab yes \cr
-  1 Mb \tab yes \tab yes \cr
-  2 Mb, 10 Mb \tab yes \tab no (falls back to the CBS log2 ratios) \cr
-  other \tab no GC/mappability correction \tab no
+  \strong{bin_size} \tab \strong{CBS branch} \tab \strong{ichorCNA branch} \cr
+  500 kb, 1 Mb \tab GC (CNAppR tables) \tab GC + mappability (ichorCNA WIG) \cr
+  2 Mb, 10 Mb \tab GC (CNAppR tables) \tab GC from the CNAppR tables, no mappability filter \cr
+  other \tab no GC correction \tab no correction (log2 ratios of read_bam_qc())
 }
 }
 
@@ -227,7 +226,7 @@ low-pass Illumina run at 1 Mb. Bundled annotation:
 
 \strong{By default the pipeline runs without a Panel of Normals (PoN)}, and
 says so in the console. Without a PoN each bin is corrected only for GC
-content (and mappability); recurrent, protocol-specific biases of some bins
+content (and, in the ichorCNA branch, mappability); recurrent, protocol-specific biases of some bins
 remain and appear as noise, mostly at low coverage and low tumour fraction.
 \itemize{
   \item CBS branch: build a PoN with \code{build_pon()} from >= 5 normal

@@ -59,7 +59,7 @@ Useful options (all documented in `?run_bam_pipeline`):
 | Re-segmentation | any `resegment_sample()` argument, e.g. `min_length = 5e5, low_gain = 0.15` |
 
 **Panel of Normals.** By default the pipeline runs without one and says so in
-the console: bins are corrected for GC content and mappability only, so
+the console: bins are corrected for GC content only (and mappability in the ichorCNA branch), so
 protocol-specific biases that repeat in the same bins remain as noise. Build a
 PoN when at least 5 normals processed with the same protocol are available.
 
