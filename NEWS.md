@@ -62,8 +62,8 @@ pipeline from outside: BAM -> ichorCNA -> re-segmentation -> documentation).
 ## Bug fixes
 
 * BAMs aligned to Ensembl/NCBI references (chromosomes named `1`, `2`, ...
-  instead of `chr1`, `chr2`, ...) got no GC or mappability values, so GC
-  correction and the mappability filter were silently skipped. Chromosome
+  instead of `chr1`, `chr2`, ...) got no GC values, so GC correction was
+  silently skipped. Chromosome
   names are now matched with or without the `chr` prefix, and a warning is
   given if no bin matches the annotation table.
 

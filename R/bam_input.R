@@ -602,8 +602,9 @@ as.data.frame.CNAppR_segments <- function(x, ...) x$segments
 #'   WES: CNVkit flat-reference style LOESS in log2 space via BSgenome.
 #'   Recommended for all experiment types.
 #' @param sequencing_type Character "illumina" or "nanopore". Controls
-#'   mappability filtering (Illumina only), CBS smooth.region, default
-#'   bin_size, and GC LOESS span. Does NOT determine WGS vs WES.
+#'   CBS smooth.region, default bin_size and GC LOESS span (and the
+#'   mappability filter when the annotation table has mappability values;
+#'   the bundled tables contain GC only). Does NOT determine WGS vs WES.
 #' @param experiment_type Character "wes" or "wgs" (default "wgs").
 #'   "wes": bins from targets_bed; zero-read bins become NA.
 #'   "wgs": fixed genome-wide bins; zero-read bins keep large negative log2
@@ -677,8 +678,8 @@ as.data.frame.CNAppR_segments <- function(x, ...) x$segments
 #'
 #' **WES vs WGS mode**
 #' Use experiment_type = "wes" for exome/targeted data and "wgs" for
-#' whole-genome. sequencing_type only affects mappability filtering and
-#' CBS smoothing - you can have Illumina WGS or Nanopore WES independently.
+#' whole-genome. sequencing_type only affects the default bin size, the GC
+#' LOESS span and CBS smoothing - you can have Illumina WGS or Nanopore WES independently.
 #'
 #' **Automatic standard exome BED**
 #' When experiment_type = "wes" and targets_bed = NULL, the function
@@ -689,8 +690,8 @@ as.data.frame.CNAppR_segments <- function(x, ...) x$segments
 #' **GC correction - WGS vs WES**
 #' For WGS, GC correction follows the HMMcopy approach: IQR-based outlier
 #' filtering + LOESS regression (span = 0.03) on raw read counts, then
-#' median normalisation. Pre-computed GC/mappability tables are used
-#' (500kb, 1Mb, 2Mb, 10Mb; hg19/hg38).
+#' median normalisation. Pre-computed GC tables are used (500kb, 1Mb,
+#' 2Mb, 10Mb; hg19/hg38); they contain no mappability values.
 #'
 #' For WES with gc_correction = TRUE, a different (CNVkit flat-reference style)
 #' approach is used: LOESS is fitted on log2(reads) ~ GC in log2 space
@@ -1347,17 +1348,16 @@ build_pon <- function(bam_paths,
 #' high-coverage Nanopore run is analysed at 500 kb like Illumina, a
 #' low-pass Illumina run at 1 Mb. Bundled annotation:
 #' \tabular{lll}{
-#'   \strong{bin_size} \tab \strong{CBS (GC + mappability)} \tab \strong{ichorCNA (GC + map WIG)} \cr
-#'   500 kb \tab yes \tab yes \cr
-#'   1 Mb \tab yes \tab yes \cr
-#'   2 Mb, 10 Mb \tab yes \tab no (falls back to the CBS log2 ratios) \cr
-#'   other \tab no GC/mappability correction \tab no
+#'   \strong{bin_size} \tab \strong{CBS branch} \tab \strong{ichorCNA branch} \cr
+#'   500 kb, 1 Mb \tab GC (CNAppR tables) \tab GC + mappability (ichorCNA WIG) \cr
+#'   2 Mb, 10 Mb \tab GC (CNAppR tables) \tab GC from the CNAppR tables, no mappability filter \cr
+#'   other \tab no GC correction \tab no correction (log2 ratios of read_bam_qc())
 #' }
 #'
 #' @section Panel of Normals:
 #' \strong{By default the pipeline runs without a Panel of Normals (PoN)}, and
 #' says so in the console. Without a PoN each bin is corrected only for GC
-#' content (and mappability); recurrent, protocol-specific biases of some bins
+#' content (and, in the ichorCNA branch, mappability); recurrent, protocol-specific biases of some bins
 #' remain and appear as noise, mostly at low coverage and low tumour fraction.
 #' \itemize{
 #'   \item CBS branch: build a PoN with \code{build_pon()} from >= 5 normal
@@ -1437,8 +1437,8 @@ build_pon <- function(bam_paths,
 #'   estimated coverage below this value are routed to ichorCNA; samples at or
 #'   above are routed to CBS. Only used when \code{method = "auto"}.
 #' @param sequencing_type Character \code{"illumina"} (default) or
-#'   \code{"nanopore"}. Affects the default bin size, the mappability filter
-#'   and the CBS smoothing.
+#'   \code{"nanopore"}. Affects the GC LOESS span and the CBS smoothing (and
+#'   the bin size only if the coverage cannot be estimated from the index).
 #' @param bin_size Integer bin size in bp for read counting (WGS). Default
 #'   \code{NULL}: chosen by coverage, whatever the platform - 500000 (500 kb)
 #'   if the coverage estimated from the BAM index is \code{>= coverage_threshold},
@@ -1599,7 +1599,7 @@ run_bam_pipeline <- function(bam_path,
 
   if (is.null(pon) && is.null(normal_bam) && is.null(ichor$normalPanel))
     message("  Running without a Panel of Normals (pon = NULL): bins are ",
-            "corrected for GC/mappability only. See ?run_bam_pipeline ",
+            "corrected for GC only (ichorCNA branch: GC + mappability). See ?run_bam_pipeline ",
             "('Panel of Normals').")
 
   # Bin size chosen by coverage (WGS, when the user did not fix it):

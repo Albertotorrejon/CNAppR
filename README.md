@@ -22,10 +22,10 @@ devtools::install_github("Albertotorrejon/CNAppR")
 Optional dependencies for BAM processing — install only what you need:
 
 ```r
-# Read counting and CBS segmentation
-BiocManager::install(c("Rsamtools", "GenomicRanges", "DNAcopy"))
+# Read counting, CBS segmentation and the ichorCNA branch
+BiocManager::install(c("Rsamtools", "GenomicRanges", "DNAcopy", "HMMcopy"))
 
-# GC content correction reference genomes (~800 MB each)
+# GC correction of WES data only (~800 MB each; WGS uses the bundled GC tables)
 BiocManager::install("BSgenome.Hsapiens.UCSC.hg19")
 BiocManager::install("BSgenome.Hsapiens.UCSC.hg38")
 ```
@@ -43,7 +43,7 @@ docker run --rm -it -v "$PWD":/data cnappr   # opens R with CNAppR installed; yo
 
 ## BAM pipeline
 
-`run_bam_pipeline()` takes one aligned BAM file and runs the whole analysis: read counting per genomic bin, GC/mappability correction, segmentation (CBS or ichorCNA, chosen by coverage), re-segmentation and classification, and CNA scores. It returns a `CNAppR_segments` object; `as.data.frame(result)` gives the segment table used by every downstream function.
+`run_bam_pipeline()` takes one aligned BAM file and runs the whole analysis: read counting per genomic bin, GC correction (plus mappability in the ichorCNA branch), segmentation (CBS or ichorCNA, chosen by coverage), re-segmentation and classification, and CNA scores. It returns a `CNAppR_segments` object; `as.data.frame(result)` gives the segment table used by every downstream function.
 
 **Input requirements:** a coordinate-sorted BAM (hg19 or hg38) **with its index next to it** (`sample.bam.bai` or `sample.bai`). Without an index the tool stops and prints the command to create it (`samtools index sample.bam`), or use `create_index = TRUE`. `sample_id` is optional: by default it is the file name without `.bam`.
 
@@ -88,7 +88,7 @@ result <- run_bam_pipeline("cfDNA.bam", method = "ichorCNA",
 
 ### Panel of Normals (PoN)
 
-**By default the pipeline runs without a Panel of Normals** (and says so): bins are corrected for GC content and mappability only, so recurrent protocol-specific biases remain as noise. With ≥ 5 normals processed with the same protocol:
+**By default the pipeline runs without a Panel of Normals** (and says so): bins are corrected for GC content only (and mappability in the ichorCNA branch), so recurrent protocol-specific biases remain as noise. With ≥ 5 normals processed with the same protocol:
 
 ```r
 # CBS branch: CNAppR PoN
@@ -250,7 +250,8 @@ ranks     <- build_gene_ranks(annotated, score_col = "seg.mean")
 
 gsea_res  <- run_gsea(ranks, collections = c("H", "C2"))
 gsea_res$plot         # NES barplot, top pathways by |NES|
-gsea_res$significant  # data frame of pathways with FDR < 0.05
+gsea_res$significant  # pathways with padj <= alpha (default 0.25)
+gsea_res$results      # full results table
 ```
 
 ---

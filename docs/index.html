@@ -1009,7 +1009,7 @@ arms &lt;- arms[arms$chr &lt;= 22, c(<span class="text-secondary font-medium">"c
                 { name: 'nperm', desc: 'Number of permutations for p-value estimation (default 1000)' },
                 { name: 'padj_thr', desc: 'FDR threshold for the significant subset (default 0.05)' },
             ],
-            returns: 'List with $all (full results data.frame), $significant (filtered), $plot (ggplot2 bar chart)'
+            returns: 'List with $results (full results data.frame), $significant (padj <= alpha, default 0.25), $plot (ggplot2 bar chart)'
         },
         'run_survival_analysis': {
             long: 'Stratifies samples by a CNA score (FCS, BCS, or GCS) using median split and performs Kaplan-Meier survival estimation with a log-rank test. Produces a publication-ready KM plot via survminer. Requires the survival and survminer packages.',

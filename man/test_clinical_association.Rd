@@ -19,8 +19,11 @@ List containing:
   - pval_nonparametric: Data frame of p-values (non-parametric tests)
 }
 \description{
-Performs parametric (correlation) and non-parametric (Kruskal-Wallis, Wilcoxon)
-tests between CNA scores and clinical variables.
+Tests each CNA score against each clinical variable: ANOVA (parametric) and
+Kruskal-Wallis (non-parametric) for categorical variables, Pearson and
+Spearman correlation for numeric ones. With two groups ANOVA gives the same
+p-value as Student's t-test and Kruskal-Wallis is equivalent to the Wilcoxon
+rank-sum test.
 }
 \details{
 - **Parametric**: Pearson correlation (numeric vs numeric), ANOVA (categorical vs numeric)
